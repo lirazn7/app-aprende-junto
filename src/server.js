@@ -1,0 +1,197 @@
+const http = require('node:http');
+const path = require('node:path');
+const express = require('express');
+const { Server } = require('socket.io');
+const db = require('./db');
+const createApiRouter = require('./routes/api');
+
+const PORT = Number(process.env.PORT || 3000);
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: { origin: '*' },
+});
+
+// Controle de presença em tempo real por sala: Map<roomId, Map<socketId, studentId>>
+const roomPresence = new Map();
+
+function getRoomPresence(roomId) {
+  const cleanRoomId = String(roomId || '').trim().toUpperCase();
+  const map = roomPresence.get(cleanRoomId);
+  if (!map) return [];
+  return [...new Set(map.values())];
+}
+
+function trackJoinRoom(roomId, socketId, studentId) {
+  if (!roomPresence.has(roomId)) {
+    roomPresence.set(roomId, new Map());
+  }
+  roomPresence.get(roomId).set(socketId, studentId);
+}
+
+function trackLeaveSocket(socketId) {
+  const affectedRooms = [];
+  for (const [roomId, socketsMap] of roomPresence.entries()) {
+    if (socketsMap.has(socketId)) {
+      socketsMap.delete(socketId);
+      if (socketsMap.size === 0) {
+        roomPresence.delete(roomId);
+      }
+      affectedRooms.push(roomId);
+    }
+  }
+  return affectedRooms;
+}
+
+app.use(express.json({ limit: '64kb' }));
+
+// Cabeçalhos adequados para PWA (Service Worker e Manifest)
+app.use((req, res, next) => {
+  if (req.path === '/sw.js') {
+    res.setHeader('Cache-Control', 'no-cache');
+  }
+  if (req.path.endsWith('.webmanifest')) {
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  }
+  next();
+});
+
+app.use('/api', createApiRouter(io, getRoomPresence));
+app.use(express.static(path.join(__dirname, '..', 'public')));
+
+// Fallback SPA para rotas do cliente
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/')) {
+    return res.status(404).json({ error: 'Endpoint não encontrado.' });
+  }
+  res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+});
+
+io.on('connection', (socket) => {
+  socket.on('student:identify', ({ studentId } = {}) => {
+    if (!studentId) return;
+    const cleanId = String(studentId).trim().toUpperCase();
+    socket.data.studentId = cleanId;
+    socket.join(`student:${cleanId}`);
+  });
+
+  socket.on('room:join', ({ roomId, studentId } = {}, ack) => {
+    try {
+      const cleanRoomId = String(roomId || '').trim().toUpperCase();
+      const cleanStudentId = String(studentId || '').trim().toUpperCase();
+      const room = db.getRoomDetails(cleanRoomId);
+
+      if (!room) {
+        if (typeof ack === 'function') ack({ error: 'Sala não encontrada.' });
+        return;
+      }
+      if (room.aprendiz.id !== cleanStudentId && room.tutor.id !== cleanStudentId) {
+        if (typeof ack === 'function') {
+          ack({ error: 'Seu ID de aluno não faz parte desta sala.' });
+        }
+        return;
+      }
+
+      socket.data.studentId = cleanStudentId;
+      socket.join(`room:${cleanRoomId}`);
+      trackJoinRoom(cleanRoomId, socket.id, cleanStudentId);
+
+      const onlineStudentIds = getRoomPresence(cleanRoomId);
+      io.to(`room:${cleanRoomId}`).emit('room:presence', {
+        roomId: cleanRoomId,
+        onlineStudentIds,
+      });
+
+      if (typeof ack === 'function') {
+        ack({ ok: true, room, onlineStudentIds, serverTime: Date.now() });
+      }
+    } catch (err) {
+      if (typeof ack === 'function') ack({ error: err.message });
+    }
+  });
+
+  socket.on('room:leave', ({ roomId } = {}) => {
+    if (!roomId) return;
+    const cleanRoomId = String(roomId).trim().toUpperCase();
+    socket.leave(`room:${cleanRoomId}`);
+    const map = roomPresence.get(cleanRoomId);
+    if (map) {
+      map.delete(socket.id);
+      io.to(`room:${cleanRoomId}`).emit('room:presence', {
+        roomId: cleanRoomId,
+        onlineStudentIds: getRoomPresence(cleanRoomId),
+      });
+    }
+  });
+
+  socket.on('room:typing', ({ roomId, studentId, studentName, isTyping } = {}) => {
+    if (!roomId || !studentId) return;
+    const cleanRoomId = String(roomId).trim().toUpperCase();
+    socket.to(`room:${cleanRoomId}`).emit('room:typing', {
+      roomId: cleanRoomId,
+      studentId: String(studentId).trim().toUpperCase(),
+      studentName: String(studentName || '').slice(0, 40),
+      isTyping: Boolean(isTyping),
+    });
+  });
+
+  socket.on('room:message', ({ roomId, studentId, content } = {}, ack) => {
+    try {
+      const message = db.addRoomMessage({
+        roomId,
+        senderId: studentId,
+        content,
+      });
+      io.to(`room:${message.roomId}`).emit('room:new_message', message);
+      if (typeof ack === 'function') ack({ ok: true, message });
+    } catch (err) {
+      if (typeof ack === 'function') ack({ error: err.message });
+    }
+  });
+
+  socket.on('disconnect', () => {
+    const affected = trackLeaveSocket(socket.id);
+    for (const roomId of affected) {
+      io.to(`room:${roomId}`).emit('room:presence', {
+        roomId,
+        onlineStudentIds: getRoomPresence(roomId),
+      });
+    }
+  });
+});
+
+// Verificador automático do limite de 15 minutos das Salas Rápidas de Estudo
+const expirationTimer = setInterval(() => {
+  try {
+    const expiredIds = db.findExpiredActiveRooms();
+    for (const roomId of expiredIds) {
+      const room = db.completeRoom({
+        roomId,
+        endedByStudentId: null,
+        reason: 'TIME_LIMIT_15M',
+      });
+      const tutor = db.getStudentById(room.tutor.id);
+
+      io.to(`room:${room.id}`).emit('room:completed', { room });
+      io.to(`student:${room.aprendiz.id}`).emit('room:completed_notify', { room });
+      io.to(`student:${room.tutor.id}`).emit('room:completed_notify', { room });
+      if (tutor) {
+        io.to(`student:${tutor.id}`).emit('coin:updated', { coins: tutor.coins });
+      }
+      io.emit('stats:updated', db.getPlatformStats());
+    }
+  } catch (err) {
+    console.error('[Timer 15m] Erro ao verificar salas expiradas:', err.message);
+  }
+}, 3000);
+expirationTimer.unref();
+
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(`\n[AprendeJunto PWA] Servidor rodando em http://localhost:${PORT}`);
+    console.log('[AprendeJunto PWA] Matérias ativas no MVP: Português e Matemática\n');
+  });
+}
+
+module.exports = { app, server, io };
