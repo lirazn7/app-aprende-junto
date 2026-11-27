@@ -405,27 +405,27 @@
             : '';
 
         return `
-          <article class="doubt-card">
-            <div class="doubt-card-top">
-              <div>
-                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
-                  <strong class="id-tag">${escapeHtml(r.id)}</strong>
-                  ${statusBadge}
-                  <span class="subject-pill ${r.subject === 'PORTUGUES' ? 'portugues' : ''}">${subjectLabel(r.subject)}</span>
-                </div>
-                <h3 class="doubt-title">${escapeHtml(r.title)}</h3>
+          <article class="doubt-card room-card">
+            <div class="room-card-badges">
+              <strong class="id-tag">${escapeHtml(r.id)}</strong>
+              ${statusBadge}
+              <span class="subject-pill ${r.subject === 'PORTUGUES' ? 'portugues' : ''}">${subjectLabel(r.subject)}</span>
+            </div>
+
+            <h3 class="doubt-title">${escapeHtml(r.title)}</h3>
+
+            <div class="room-card-footer">
+              <div class="doubt-meta room-participants-meta">
+                <span>Aprendiz: <strong>${escapeHtml(r.aprendiz.name)}</strong> (${escapeHtml(r.aprendiz.id)})</span>
+                <span>Tutor: <strong>${escapeHtml(r.tutor.name)}</strong> (${escapeHtml(r.tutor.id)})</span>
               </div>
-              <div style="display: flex; gap: 6px;">
+
+              <div class="room-card-actions">
                 ${rateBtn}
                 <button type="button" class="btn ${isLive ? 'btn-primary' : 'btn-secondary'} btn-sm" data-open-room="${escapeHtml(r.id)}">
                   ${isLive ? 'Abrir Chat' : 'Histórico'}
                 </button>
               </div>
-            </div>
-            <div class="doubt-meta">
-              <span>Aprendiz: <strong>${escapeHtml(r.aprendiz.name)}</strong> (${escapeHtml(r.aprendiz.id)})</span>
-              <span>·</span>
-              <span>Tutor: <strong>${escapeHtml(r.tutor.name)}</strong> (${escapeHtml(r.tutor.id)})</span>
             </div>
           </article>
         `;

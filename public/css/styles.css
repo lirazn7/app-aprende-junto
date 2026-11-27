@@ -225,6 +225,8 @@ select {
   align-items: center;
   justify-content: center;
   gap: 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: transform 0.12s ease, opacity 0.15s ease;
   text-decoration: none;
 }
@@ -407,19 +409,28 @@ select {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .doubt-card-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
+}
+
+.doubt-card-top > div:first-child {
+  flex: 1 1 180px;
+  min-width: 0;
 }
 
 .doubt-title {
   margin: 0 0 4px;
   font-size: 1.05rem;
   font-weight: 800;
+  overflow-wrap: anywhere;
 }
 
 .doubt-meta {
@@ -440,6 +451,8 @@ select {
   font-weight: 800;
   background: var(--aj-surface-alt);
   color: var(--aj-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .subject-pill.portugues {
@@ -448,14 +461,19 @@ select {
 }
 
 .id-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.76rem;
   font-weight: 700;
   background: var(--aj-surface-alt);
   color: var(--aj-text);
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid var(--aj-border);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .doubt-desc {
@@ -463,15 +481,63 @@ select {
   font-size: 0.92rem;
   color: var(--aj-text);
   opacity: 0.92;
+  overflow-wrap: anywhere;
 }
 
 .doubt-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
   padding-top: 6px;
   border-top: 1px solid var(--aj-border);
+}
+
+/* Formulário e Cards da aba Salas (ID) */
+.join-room-form {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.join-room-form .input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.room-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.room-card-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--aj-border);
+}
+
+.room-participants-meta {
+  flex: 1 1 200px;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.room-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
 }
 
 /* Botão flutuante "+ Pedir ajuda (-1 moeda)" igual ao guia */
@@ -558,6 +624,7 @@ select {
 
 .chat-header-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -571,6 +638,8 @@ select {
   font-weight: 800;
   font-size: 0.9rem;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .timer-pill.urgent {
@@ -585,8 +654,8 @@ select {
 }
 
 .participant-chip {
-  flex: 1;
-  min-width: 180px;
+  flex: 1 1 140px;
+  min-width: 0;
   background: var(--aj-surface);
   border: 1px solid var(--aj-border);
   border-radius: 10px;
@@ -596,6 +665,12 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+}
+
+.participant-chip > div {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .presence-dot {
@@ -729,6 +804,11 @@ select {
   padding: 10px 12px;
   background: var(--aj-surface);
   border-top: 1px solid var(--aj-border);
+}
+
+.chat-composer .input {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 /* Estrelas de Avaliação (Cor Sol #FFC53D / #FFD166) */
@@ -880,4 +960,52 @@ select {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 4px;
+}
+
+/* ==========================================================================
+   Responsividade Mobile Refinada (320px a 460px)
+   ========================================================================== */
+@media (max-width: 460px) {
+  .topbar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .brand-name {
+    font-size: 1rem;
+  }
+
+  .topbar-actions {
+    gap: 6px;
+  }
+
+  .room-card-footer {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .room-participants-meta {
+    flex: none;
+    width: 100%;
+  }
+
+  .room-card-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .room-card-actions .btn {
+    flex: 1 1 0;
+  }
+}
+
+@media (max-width: 350px) {
+  .join-room-form {
+    flex-direction: column;
+  }
+
+  .brand-name {
+    font-size: 0.92rem;
+  }
 }

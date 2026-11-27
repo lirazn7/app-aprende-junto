@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aprendejunto-shell-v1';
+const CACHE_NAME = 'aprendejunto-shell-v2';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -61,20 +61,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App Shell estático usa Stale-While-Revalidate para economia de dados móveis
+  // App Shell estático usa Network-First com fallback offline imediato
   event.respondWith(
-    caches.match(request).then((cached) => {
-      const networkFetch = fetch(request)
-        .then((response) => {
-          if (response && response.status === 200 && url.origin === self.location.origin) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-          }
-          return response;
-        })
-        .catch(() => cached || caches.match('/index.html'));
-
-      return cached || networkFetch;
-    })
+    fetch(request)
+      .then((response) => {
+        if (response && response.status === 200 && url.origin === self.location.origin) {
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+        }
+        return response;
+      })
+      .catch(() =>
+        caches.match(request).then((cached) => cached || caches.match('/index.html'))
+      )
   );
 });
