@@ -1,0 +1,212 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  id="Definitions_AprendeJunto_Arquitetura"
+                  targetNamespace="https://aprende-junto.onrender.com/bpmn/arquitetura">
+
+  <bpmn:collaboration id="Collab_Arquitetura_Completa">
+    <bpmn:participant id="Pool_Cliente_PWA" name="Camada 1 — Cliente PWA (Mobile &amp; Desktop · Service Worker v6)" processRef="Process_Cliente_PWA" />
+    <bpmn:participant id="Pool_Backend_Node" name="Camada 2 — Servidor Node.js 22 (Express REST + Socket.IO WSS · Render Cloud)" processRef="Process_Backend_Node" />
+    <bpmn:participant id="Pool_Banco_Turso" name="Camada 3 — Persistência Distribuída ACID (Turso Cloud LibSQL sa-east-1 + SQLite WAL)" processRef="Process_Banco_Turso" />
+
+    <bpmn:messageFlow id="MF_Auth" name="POST /api/students + WSS student:identify" sourceRef="Task_PWA_Auth" targetRef="Task_API_Auth" />
+    <bpmn:messageFlow id="MF_Mural" name="GET/POST /api/doubts + doubt:created" sourceRef="Task_PWA_Mural" targetRef="Task_API_Mural" />
+    <bpmn:messageFlow id="MF_Rede" name="GET /api/students + POST /connections" sourceRef="Task_PWA_Rede" targetRef="Task_API_Rede" />
+    <bpmn:messageFlow id="MF_DM" name="POST /api/chats/direct + WSS dm:message" sourceRef="Task_PWA_ChatDireto" targetRef="Task_API_ChatDireto" />
+    <bpmn:messageFlow id="MF_Sala15m" name="WSS room:join / room:message + /complete" sourceRef="Task_PWA_Sala15m" targetRef="Task_API_Sala15m" />
+
+    <bpmn:messageFlow id="MF_DB_Core" name="Transação ACID (students / coin_transactions)" sourceRef="Task_API_Auth" targetRef="Task_DB_Core" />
+    <bpmn:messageFlow id="MF_DB_Mural" name="Transação ACID (doubts / study_rooms)" sourceRef="Task_API_Mural" targetRef="Task_DB_Tutoria" />
+    <bpmn:messageFlow id="MF_DB_Sala" name="room_messages + ratings + Recompensa +1" sourceRef="Task_API_Sala15m" targetRef="Task_DB_Tutoria" />
+    <bpmn:messageFlow id="MF_DB_Rede" name="student_connections + studyMatch" sourceRef="Task_API_Rede" targetRef="Task_DB_Social" />
+    <bpmn:messageFlow id="MF_DB_DM" name="direct_threads (A&lt;B) + direct_messages" sourceRef="Task_API_ChatDireto" targetRef="Task_DB_Social" />
+  </bpmn:collaboration>
+
+  <bpmn:process id="Process_Cliente_PWA" isExecutable="false">
+    <bpmn:startEvent id="Start_PWA" name="Acesso ao PWA">
+      <bpmn:outgoing>SF_P1</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:task id="Task_PWA_Auth" name="1. Onboarding &amp; Perfil (ALU-XXXX · +3 moedas)">
+      <bpmn:incoming>SF_P1</bpmn:incoming>
+      <bpmn:outgoing>SF_P2</bpmn:outgoing>
+      <bpmn:outgoing>SF_P3</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Task_PWA_Mural" name="2. Mural de Dúvidas (Português &amp; Matemática)">
+      <bpmn:incoming>SF_P2</bpmn:incoming>
+      <bpmn:outgoing>SF_P4</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Task_PWA_Rede" name="3. Rede de Estudos (Pesquisar &amp; Salvar Colegas)">
+      <bpmn:incoming>SF_P3</bpmn:incoming>
+      <bpmn:outgoing>SF_P5</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Task_PWA_ChatDireto" name="4. Conversas Diretas (CHAT-XXXX · Sem Moedas)">
+      <bpmn:incoming>SF_P5</bpmn:incoming>
+      <bpmn:outgoing>SF_P6</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:task id="Task_PWA_Sala15m" name="5. Sala Rápida 15 min (SALA-XXXX + Avaliação ★)">
+      <bpmn:incoming>SF_P4</bpmn:incoming>
+      <bpmn:outgoing>SF_P7</bpmn:outgoing>
+    </bpmn:task>
+    <bpmn:endEvent id="End_PWA" name="Estado Sincronizado">
+      <bpmn:incoming>SF_P6</bpmn:incoming>
+      <bpmn:incoming>SF_P7</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="SF_P1" sourceRef="Start_PWA" targetRef="Task_PWA_Auth" />
+    <bpmn:sequenceFlow id="SF_P2" sourceRef="Task_PWA_Auth" targetRef="Task_PWA_Mural" />
+    <bpmn:sequenceFlow id="SF_P3" sourceRef="Task_PWA_Auth" targetRef="Task_PWA_Rede" />
+    <bpmn:sequenceFlow id="SF_P4" sourceRef="Task_PWA_Mural" targetRef="Task_PWA_Sala15m" />
+    <bpmn:sequenceFlow id="SF_P5" sourceRef="Task_PWA_Rede" targetRef="Task_PWA_ChatDireto" />
+    <bpmn:sequenceFlow id="SF_P6" sourceRef="Task_PWA_ChatDireto" targetRef="End_PWA" />
+    <bpmn:sequenceFlow id="SF_P7" sourceRef="Task_PWA_Sala15m" targetRef="End_PWA" />
+  </bpmn:process>
+
+  <bpmn:process id="Process_Backend_Node" isExecutable="false">
+    <bpmn:task id="Task_API_Auth" name="Serviço de Identidade, Carteira &amp; Presença Online" />
+    <bpmn:task id="Task_API_Mural" name="Motor do Mural, Débito/Estorno (-1/+1) e Match" />
+    <bpmn:task id="Task_API_Rede" name="Motor da Rede de Estudos (Busca, Match &amp; Salvos)" />
+    <bpmn:task id="Task_API_ChatDireto" name="Motor de Chat Direto 1-a-1 (HTTP 403 p/ Terceiros)" />
+    <bpmn:task id="Task_API_Sala15m" name="Motor Sala 15m, Timer Autoritativo 4s &amp; Estrelas" />
+  </bpmn:process>
+
+  <bpmn:process id="Process_Banco_Turso" isExecutable="false">
+    <bpmn:task id="Task_DB_Core" name="Tabelas Core: students, coin_transactions, ratings" />
+    <bpmn:task id="Task_DB_Tutoria" name="Tabelas Tutoria 15m: doubts, study_rooms, room_messages" />
+    <bpmn:task id="Task_DB_Social" name="Tabelas Rede &amp; Chat: student_connections, direct_threads, direct_messages" />
+  </bpmn:process>
+
+  <bpmndi:BPMNDiagram id="BPMNDiagram_Arquitetura">
+    <bpmndi:BPMNPlane id="BPMNPlane_Arquitetura" bpmnElement="Collab_Arquitetura_Completa">
+      <bpmndi:BPMNShape id="Shape_Pool_PWA" bpmnElement="Pool_Cliente_PWA" isHorizontal="true">
+        <dc:Bounds x="80" y="60" width="1360" height="250" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Pool_Node" bpmnElement="Pool_Backend_Node" isHorizontal="true">
+        <dc:Bounds x="80" y="350" width="1360" height="220" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Pool_DB" bpmnElement="Pool_Banco_Turso" isHorizontal="true">
+        <dc:Bounds x="80" y="610" width="1360" height="200" />
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNShape id="Shape_Start_PWA" bpmnElement="Start_PWA">
+        <dc:Bounds x="150" y="162" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_PWA_Auth" bpmnElement="Task_PWA_Auth">
+        <dc:Bounds x="230" y="140" width="190" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_PWA_Mural" bpmnElement="Task_PWA_Mural">
+        <dc:Bounds x="470" y="85" width="210" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_PWA_Rede" bpmnElement="Task_PWA_Rede">
+        <dc:Bounds x="470" y="195" width="210" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_PWA_Sala15m" bpmnElement="Task_PWA_Sala15m">
+        <dc:Bounds x="980" y="85" width="230" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_PWA_ChatDireto" bpmnElement="Task_PWA_ChatDireto">
+        <dc:Bounds x="730" y="195" width="210" height="78" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End_PWA" bpmnElement="End_PWA">
+        <dc:Bounds x="1340" y="162" width="36" height="36" />
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNShape id="Shape_Task_API_Auth" bpmnElement="Task_API_Auth">
+        <dc:Bounds x="230" y="420" width="190" height="85" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_API_Mural" bpmnElement="Task_API_Mural">
+        <dc:Bounds x="470" y="420" width="210" height="85" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_API_Rede" bpmnElement="Task_API_Rede">
+        <dc:Bounds x="710" y="420" width="210" height="85" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_API_ChatDireto" bpmnElement="Task_API_ChatDireto">
+        <dc:Bounds x="950" y="420" width="210" height="85" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_API_Sala15m" bpmnElement="Task_API_Sala15m">
+        <dc:Bounds x="1190" y="420" width="220" height="85" />
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNShape id="Shape_Task_DB_Core" bpmnElement="Task_DB_Core">
+        <dc:Bounds x="230" y="670" width="320" height="85" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_DB_Tutoria" bpmnElement="Task_DB_Tutoria">
+        <dc:Bounds x="600" y="670" width="360" height="85" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Task_DB_Social" bpmnElement="Task_DB_Social">
+        <dc:Bounds x="1010" y="670" width="390" height="85" />
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNEdge id="Edge_SF_P1" bpmnElement="SF_P1">
+        <di:waypoint x="186" y="180" />
+        <di:waypoint x="230" y="180" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P2" bpmnElement="SF_P2">
+        <di:waypoint x="420" y="160" />
+        <di:waypoint x="470" y="124" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P3" bpmnElement="SF_P3">
+        <di:waypoint x="420" y="200" />
+        <di:waypoint x="470" y="234" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P4" bpmnElement="SF_P4">
+        <di:waypoint x="680" y="124" />
+        <di:waypoint x="980" y="124" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P5" bpmnElement="SF_P5">
+        <di:waypoint x="680" y="234" />
+        <di:waypoint x="730" y="234" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P6" bpmnElement="SF_P6">
+        <di:waypoint x="940" y="234" />
+        <di:waypoint x="1358" y="198" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_SF_P7" bpmnElement="SF_P7">
+        <di:waypoint x="1210" y="124" />
+        <di:waypoint x="1358" y="162" />
+      </bpmndi:BPMNEdge>
+
+      <bpmndi:BPMNEdge id="Edge_MF_Auth" bpmnElement="MF_Auth">
+        <di:waypoint x="325" y="220" />
+        <di:waypoint x="325" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_Mural" bpmnElement="MF_Mural">
+        <di:waypoint x="575" y="163" />
+        <di:waypoint x="575" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_Rede" bpmnElement="MF_Rede">
+        <di:waypoint x="620" y="273" />
+        <di:waypoint x="815" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_DM" bpmnElement="MF_DM">
+        <di:waypoint x="835" y="273" />
+        <di:waypoint x="1055" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_Sala15m" bpmnElement="MF_Sala15m">
+        <di:waypoint x="1095" y="163" />
+        <di:waypoint x="1300" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_DB_Core" bpmnElement="MF_DB_Core">
+        <di:waypoint x="325" y="505" />
+        <di:waypoint x="325" y="670" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_DB_Mural" bpmnElement="MF_DB_Mural">
+        <di:waypoint x="575" y="505" />
+        <di:waypoint x="700" y="670" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_DB_Sala" bpmnElement="MF_DB_Sala">
+        <di:waypoint x="1300" y="505" />
+        <di:waypoint x="860" y="670" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_DB_Rede" bpmnElement="MF_DB_Rede">
+        <di:waypoint x="815" y="505" />
+        <di:waypoint x="1120" y="670" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_MF_DB_DM" bpmnElement="MF_DB_DM">
+        <di:waypoint x="1055" y="505" />
+        <di:waypoint x="1260" y="670" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>

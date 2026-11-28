@@ -1,5 +1,7 @@
 # AprendeJunto — MVP em PWA (Português e Matemática)
 
+[![Architecture diagram](https://gitdiagram.com/diagram-badge.svg)](https://gitdiagram.com/lirazn7/app-aprende-junto?utm_source=readme&utm_medium=badge)
+
 > **EducaTech** · Projeto Empreendedor (Leapy)  
 > **Autores:** Rafael, Igor, Nicoly e Heloá  
 > *Democratizando o reforço escolar peer-to-peer com economia colaborativa de moedas virtuais.*
@@ -26,6 +28,16 @@ Para viabilizar a **Entrega 3** e os testes com o **Grupo Beta (15 a 30 alunos v
 | **Banco Relacional** | MySQL (servidor externo) | **Turso Cloud (`@libsql/client`) + SQLite Local (`node:sqlite` WAL)** | Persistência distribuída gratuita na nuvem (AWS `sa-east-1` São Paulo) em produção e zero configuração local em desenvolvimento, com transações ACID protegendo o saldo de moedas. |
 | **Sala de 15 min & Chat Direto** | Vídeo WebRTC puro | **Chat ao Vivo via Socket.IO (`SALA-XXXX` de 15m + `CHAT-XXXX` Direto)** | Elimina quedas em redes móveis 3G/4G por bloqueio de NAT/TURN, economiza pacote de dados dos estudantes e separa microtutorias valendo moedas do chat contínuo de estudos. |
 | **Frontend Mobile** | Web Responsivo | **PWA Instalável (HTML5 + CSS Variables + Vanilla JS)** | Instalável na tela inicial do Android/iOS (`manifest.webmanifest` + `Service Worker v6`), leve e com suporte a **Dark Mode** nativo. |
+
+### Diagramas da Arquitetura Completa e Jornada do Usuário (BPMN 2.0 & PNG)
+
+#### Fluxo da Arquitetura Completa
+![Fluxo da Arquitetura Completa](./docs/diagramas/arquitetura-completa.png)
+- Modelagem BPMN 2.0 editável: [`arquitetura-completa.bpm`](./docs/diagramas/arquitetura-completa.bpm) · [`arquitetura-completa.bpmn`](./docs/diagramas/arquitetura-completa.bpmn) · [`arquitetura-completa.bmp`](./docs/diagramas/arquitetura-completa.bmp)
+
+#### Fluxo da Jornada do Usuário Dentro da Arquitetura
+![Fluxo da Jornada do Usuário Dentro da Arquitetura](./docs/diagramas/jornada-usuario-arquitetura.png)
+- Modelagem BPMN 2.0 editável (Swimlanes): [`jornada-usuario-arquitetura.bpm`](./docs/diagramas/jornada-usuario-arquitetura.bpm) · [`jornada-usuario-arquitetura.bpmn`](./docs/diagramas/jornada-usuario-arquitetura.bpmn) · [`jornada-usuario-arquitetura.bmp`](./docs/diagramas/jornada-usuario-arquitetura.bmp)
 
 ---
 
@@ -131,6 +143,8 @@ Consulte o guia completo em **[DEPLOY.md](DEPLOY.md)** para:
 
 ```text
 app-aprende-junto/
+├── docs/
+│   └── diagramas/              # Fluxos em PNG, BPMN 2.0 (.bpm / .bpmn) e Bitmap (.bmp)
 ├── public/
 │   ├── css/styles.css          # Variáveis CSS oficiais (Light & Dark Mode, zero verde)
 │   ├── icons/                  # Logo oficial em SVG + ícones PWA 192x192 e 512x512
