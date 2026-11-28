@@ -1401,9 +1401,9 @@ select {
   max-width: 640px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  padding: 6px 10px;
-  gap: 4px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 6px 8px;
+  gap: 3px;
 }
 
 .nav-item {
@@ -1411,15 +1411,16 @@ select {
   border: none;
   background: transparent;
   color: var(--aj-muted);
-  padding: 6px 8px;
+  padding: 6px 4px;
   border-radius: 12px;
-  font-size: 0.77rem;
+  font-size: 0.73rem;
   font-weight: 800;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 3px;
   cursor: pointer;
+  white-space: nowrap;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
@@ -1430,12 +1431,221 @@ select {
 
 .nav-live-dot {
   position: absolute;
-  top: 6px;
-  right: 28%;
+  top: 5px;
+  right: 22%;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--aj-action);
+}
+
+.nav-unread-badge,
+.unread-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--aj-action);
+  color: #FFFFFF;
+  font-size: 0.68rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.nav-unread-badge {
+  position: absolute;
+  top: 3px;
+  right: 16%;
+}
+
+/* ==========================================================================
+   Rede de Estudos (Cards de Alunos/Tutores, Salvos e Lista de Conversas)
+   ========================================================================== */
+.student-net-card {
+  gap: 12px;
+}
+
+.student-net-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.student-net-identity {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  flex: 1;
+}
+
+.avatar-presence-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.avatar-presence-wrap .presence-dot {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 11px;
+  height: 11px;
+  border: 2px solid var(--aj-surface);
+  opacity: 0.45;
+}
+
+.avatar-presence-wrap .presence-dot.online {
+  opacity: 1;
+}
+
+.student-net-subjects {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--aj-bg);
+  border: 1px solid var(--aj-border);
+}
+
+.subject-role-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.79rem;
+}
+
+.subject-role-label {
+  font-weight: 800;
+  color: var(--aj-muted);
+  min-width: 68px;
+}
+
+.student-net-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--aj-border);
+}
+
+.student-net-btns {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.btn-saved-active {
+  background: var(--aj-surface-alt);
+  color: var(--aj-primary);
+  border: 1.5px solid var(--aj-primary);
+}
+
+/* Faixa horizontal de Colegas & Tutores Salvos */
+.saved-contacts-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--aj-border);
+}
+
+.saved-strip-label {
+  font-size: 0.75rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--aj-muted);
+}
+
+.saved-contacts-strip {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: none;
+}
+
+.saved-contacts-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.saved-contact-pill {
+  border: 1px solid var(--aj-border);
+  background: var(--aj-bg);
+  color: var(--aj-text);
+  border-radius: 14px;
+  padding: 8px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  flex-shrink: 0;
+  text-align: left;
+  transition: border-color 0.15s ease, transform 0.14s ease;
+}
+
+.saved-contact-pill:hover {
+  border-color: var(--aj-primary);
+  transform: translateY(-1px);
+}
+
+/* Cards de Conversas Diretas (Inbox) */
+.dm-thread-card {
+  cursor: pointer;
+  gap: 8px;
+}
+
+.dm-thread-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dm-thread-preview-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--aj-border);
+}
+
+.dm-thread-preview {
+  font-size: 0.88rem;
+  color: var(--aj-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+}
+
+.dm-thread-card.has-unread {
+  border-color: var(--aj-primary);
+}
+
+.dm-thread-card.has-unread .dm-thread-preview {
+  color: var(--aj-text);
+  font-weight: 700;
+}
+
+.dm-edu-notice {
+  padding: 8px 14px;
+  background: var(--aj-bg);
+  border-bottom: 1px solid var(--aj-border);
+  font-size: 0.78rem;
+  color: var(--aj-muted);
 }
 
 /* ==========================================================================
@@ -1809,6 +2019,26 @@ select {
   .timer-pill {
     padding: 4px 10px;
     font-size: 0.82rem;
+  }
+
+  .nav-item {
+    font-size: 0.67rem;
+    padding: 6px 2px;
+  }
+
+  .student-net-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .student-net-btns {
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .student-net-btns .btn {
+    flex: 1 1 0;
+    width: auto;
   }
 }
 

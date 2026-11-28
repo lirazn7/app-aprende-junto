@@ -95,6 +95,48 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS idx_doubts_status ON doubts(status, created_at DESC);
   CREATE INDEX IF NOT EXISTS idx_rooms_participants ON study_rooms(aprendiz_id, tutor_id, status);
   CREATE INDEX IF NOT EXISTS idx_messages_room ON room_messages(room_id, created_at ASC);
+
+  CREATE TABLE IF NOT EXISTS student_connections (
+    follower_id TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (follower_id, target_id),
+    CHECK (follower_id <> target_id),
+    FOREIGN KEY (follower_id) REFERENCES students(id),
+    FOREIGN KEY (target_id) REFERENCES students(id)
+  );
+
+  CREATE TABLE IF NOT EXISTS direct_threads (
+    id TEXT PRIMARY KEY,
+    student_a_id TEXT NOT NULL,
+    student_b_id TEXT NOT NULL,
+    last_message_text TEXT DEFAULT '',
+    last_sender_id TEXT,
+    last_message_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    CHECK (student_a_id < student_b_id),
+    UNIQUE (student_a_id, student_b_id),
+    FOREIGN KEY (student_a_id) REFERENCES students(id),
+    FOREIGN KEY (student_b_id) REFERENCES students(id)
+  );
+
+  CREATE TABLE IF NOT EXISTS direct_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    thread_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    sender_name TEXT NOT NULL,
+    content TEXT NOT NULL,
+    read_at INTEGER,
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (thread_id) REFERENCES direct_threads(id),
+    FOREIGN KEY (sender_id) REFERENCES students(id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_connections_follower ON student_connections(follower_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_connections_target ON student_connections(target_id);
+  CREATE INDEX IF NOT EXISTS idx_dm_threads_a ON direct_threads(student_a_id, last_message_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_dm_threads_b ON direct_threads(student_b_id, last_message_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_dm_messages_thread ON direct_messages(thread_id, created_at ASC);
 `;
 
 /* ==========================================================================
@@ -824,6 +866,411 @@ async function listTransactions(studentId) {
   }));
 }
 
+/* ==========================================================================
+   Rede de Estudos (Pesquisa de Alunos/Tutores & Conexões Salvas)
+   ========================================================================== */
+function makeForbiddenError(message) {
+  const err = new Error(message);
+  err.statusCode = 403;
+  return err;
+}
+
+async function searchDirectoryStudents({
+  viewerId = '',
+  queryText = '',
+  subject = '',
+  roleFilter = '',
+  savedOnly = false,
+} = {}) {
+  await ensureInitialized();
+  const cleanViewer = String(viewerId || '').trim().toUpperCase();
+  const cleanQuery = String(queryText || '').trim().toLowerCase();
+  const cleanSubject = String(subject || '').trim().toUpperCase();
+  const cleanRole = String(roleFilter || '').trim().toUpperCase();
+
+  const viewer = cleanViewer ? await fetchStudentFromExec(adapter, cleanViewer) : null;
+
+  let sql = `
+    SELECT s.*,
+           EXISTS(
+             SELECT 1 FROM student_connections sc
+             WHERE sc.follower_id = ? AND sc.target_id = s.id
+           ) AS is_saved,
+           (
+             SELECT COUNT(*) FROM student_connections sc2
+             WHERE sc2.target_id = s.id
+           ) AS saved_by_count,
+           (
+             SELECT dt.id FROM direct_threads dt
+             WHERE (dt.student_a_id = ? AND dt.student_b_id = s.id)
+                OR (dt.student_a_id = s.id AND dt.student_b_id = ?)
+             LIMIT 1
+           ) AS existing_thread_id
+    FROM students s
+    WHERE 1 = 1
+  `;
+  const params = [cleanViewer, cleanViewer, cleanViewer];
+
+  if (cleanViewer) {
+    sql += ' AND s.id <> ?';
+    params.push(cleanViewer);
+  }
+
+  if (savedOnly && cleanViewer) {
+    sql += ` AND EXISTS(
+      SELECT 1 FROM student_connections scf
+      WHERE scf.follower_id = ? AND scf.target_id = s.id
+    )`;
+    params.push(cleanViewer);
+  }
+
+  if (cleanQuery) {
+    const pattern = `%${cleanQuery}%`;
+    sql += ' AND (LOWER(s.name) LIKE ? OR LOWER(s.id) LIKE ? OR LOWER(s.grade) LIKE ?)';
+    params.push(pattern, pattern, pattern);
+  }
+
+  sql += ' ORDER BY s.sessions_taught DESC, s.rating_sum DESC, s.created_at DESC LIMIT 80';
+
+  const rows = await adapter.all(sql, params);
+  let results = rows.map((row) => {
+    const base = formatStudent(row);
+    const studyMatch = viewer
+      ? base.teachSubjects.some((subj) => viewer.learnSubjects.includes(subj))
+      : false;
+    return {
+      ...base,
+      isSaved: Boolean(Number(row.is_saved)),
+      savedByCount: Number(row.saved_by_count || 0),
+      studyMatch,
+      threadId: row.existing_thread_id || null,
+    };
+  });
+
+  if (cleanSubject && VALID_SUBJECTS.includes(cleanSubject)) {
+    if (cleanRole === 'APRENDIZ') {
+      results = results.filter((st) => st.learnSubjects.includes(cleanSubject));
+    } else {
+      results = results.filter((st) => st.teachSubjects.includes(cleanSubject));
+    }
+  } else if (cleanRole === 'TUTOR') {
+    results = results.filter((st) => st.teachSubjects.length > 0);
+  } else if (cleanRole === 'APRENDIZ') {
+    results = results.filter((st) => st.learnSubjects.length > 0);
+  } else if (cleanRole === 'MATCH' && viewer) {
+    results = results.filter((st) => st.studyMatch);
+  }
+
+  results.sort((a, b) => {
+    if (a.isSaved !== b.isSaved) return a.isSaved ? -1 : 1;
+    if (a.studyMatch !== b.studyMatch) return a.studyMatch ? -1 : 1;
+    const ratingDiff = (b.avgRating || 0) - (a.avgRating || 0);
+    if (ratingDiff !== 0) return ratingDiff;
+    return b.sessionsTaught - a.sessionsTaught;
+  });
+
+  return results;
+}
+
+async function saveStudentConnection({ followerId, targetId }) {
+  await ensureInitialized();
+  const cleanFollower = String(followerId || '').trim().toUpperCase();
+  const cleanTarget = String(targetId || '').trim().toUpperCase();
+
+  if (!cleanFollower || !cleanTarget) {
+    throw new Error('Informe os IDs do aluno e do colega/tutor.');
+  }
+  if (cleanFollower === cleanTarget) {
+    throw new Error('Você não pode salvar o próprio perfil na sua rede.');
+  }
+
+  return adapter.transaction(async (tx) => {
+    const follower = await fetchStudentFromExec(tx, cleanFollower);
+    if (!follower) throw new Error('Seu ID de aluno não foi encontrado.');
+
+    const target = await fetchStudentFromExec(tx, cleanTarget);
+    if (!target) throw new Error('Colega ou tutor não encontrado.');
+
+    const now = new Date().toISOString();
+    await tx.run(
+      `INSERT OR IGNORE INTO student_connections (follower_id, target_id, created_at)
+       VALUES (?, ?, ?)`,
+      [cleanFollower, cleanTarget, now]
+    );
+
+    const countRow = await tx.get(
+      'SELECT COUNT(*) AS cnt FROM student_connections WHERE target_id = ?',
+      [cleanTarget]
+    );
+
+    return {
+      saved: true,
+      target: {
+        ...target,
+        isSaved: true,
+        savedByCount: Number(countRow?.cnt || 0),
+      },
+    };
+  });
+}
+
+async function removeStudentConnection({ followerId, targetId }) {
+  await ensureInitialized();
+  const cleanFollower = String(followerId || '').trim().toUpperCase();
+  const cleanTarget = String(targetId || '').trim().toUpperCase();
+
+  if (!cleanFollower || !cleanTarget) {
+    throw new Error('Informe os IDs da conexão.');
+  }
+
+  await adapter.run(
+    'DELETE FROM student_connections WHERE follower_id = ? AND target_id = ?',
+    [cleanFollower, cleanTarget]
+  );
+
+  return { saved: false, targetId: cleanTarget };
+}
+
+async function listSavedConnections(followerId) {
+  await ensureInitialized();
+  const cleanFollower = String(followerId || '').trim().toUpperCase();
+  if (!cleanFollower) return [];
+
+  return searchDirectoryStudents({ viewerId: cleanFollower, savedOnly: true });
+}
+
+/* ==========================================================================
+   Chat Direto de Estudos (Conversas 1-para-1 e Histórico de Pessoas)
+   ========================================================================== */
+async function fetchDirectThreadDetailsFromExec(exec, threadId, viewerId, markRead = false) {
+  const cleanThreadId = String(threadId || '').trim().toUpperCase();
+  const cleanViewer = String(viewerId || '').trim().toUpperCase();
+
+  const thread = await exec.get('SELECT * FROM direct_threads WHERE id = ?', [cleanThreadId]);
+  if (!thread) return null;
+
+  if (thread.student_a_id !== cleanViewer && thread.student_b_id !== cleanViewer) {
+    throw makeForbiddenError('Acesso restrito: você não faz parte desta conversa direta.');
+  }
+
+  if (markRead) {
+    await exec.run(
+      `UPDATE direct_messages
+       SET read_at = ?
+       WHERE thread_id = ? AND sender_id <> ? AND read_at IS NULL`,
+      [Date.now(), cleanThreadId, cleanViewer]
+    );
+  }
+
+  const peerId = thread.student_a_id === cleanViewer ? thread.student_b_id : thread.student_a_id;
+  const peerRow = await exec.get(
+    `SELECT s.*,
+            EXISTS(
+              SELECT 1 FROM student_connections sc
+              WHERE sc.follower_id = ? AND sc.target_id = s.id
+            ) AS is_saved
+     FROM students s
+     WHERE s.id = ?`,
+    [cleanViewer, peerId]
+  );
+
+  const me = await fetchStudentFromExec(exec, cleanViewer);
+  const peerBase = formatStudent(peerRow);
+
+  const messages = await exec.all(
+    `SELECT id, thread_id AS threadId, sender_id AS senderId, sender_name AS senderName,
+            content, read_at AS readAt, created_at AS createdAt
+     FROM direct_messages
+     WHERE thread_id = ?
+     ORDER BY created_at ASC, id ASC
+     LIMIT 200`,
+    [cleanThreadId]
+  );
+
+  return {
+    id: thread.id,
+    createdAt: Number(thread.created_at),
+    lastMessageAt: Number(thread.last_message_at),
+    lastMessageText: thread.last_message_text || '',
+    lastSenderId: thread.last_sender_id || null,
+    me: me ? { id: me.id, name: me.name, grade: me.grade } : null,
+    peer: peerBase
+      ? {
+          ...peerBase,
+          isSaved: Boolean(Number(peerRow?.is_saved)),
+        }
+      : null,
+    messages: messages.map((m) => ({
+      id: Number(m.id),
+      threadId: m.threadId,
+      senderId: m.senderId,
+      senderName: m.senderName,
+      content: m.content,
+      readAt: m.readAt ? Number(m.readAt) : null,
+      createdAt: Number(m.createdAt),
+    })),
+  };
+}
+
+async function getOrCreateDirectThread({ studentId, targetId }) {
+  await ensureInitialized();
+  const cleanStudent = String(studentId || '').trim().toUpperCase();
+  const cleanTarget = String(targetId || '').trim().toUpperCase();
+
+  if (!cleanStudent || !cleanTarget) {
+    throw new Error('Informe os dois estudantes para abrir o chat direto.');
+  }
+  if (cleanStudent === cleanTarget) {
+    throw new Error('Você não pode iniciar um chat direto consigo mesmo.');
+  }
+
+  const [studentA, studentB] = [cleanStudent, cleanTarget].sort();
+
+  return adapter.transaction(async (tx) => {
+    const sA = await tx.get('SELECT id FROM students WHERE id = ?', [studentA]);
+    const sB = await tx.get('SELECT id FROM students WHERE id = ?', [studentB]);
+    if (!sA || !sB) {
+      throw new Error('Estudante não encontrado para iniciar a conversa.');
+    }
+
+    let existing = await tx.get(
+      'SELECT id FROM direct_threads WHERE student_a_id = ? AND student_b_id = ?',
+      [studentA, studentB]
+    );
+
+    if (!existing) {
+      const threadId = await generateUniqueCode(tx, 'CHAT', 'direct_threads');
+      const now = Date.now();
+      await tx.run(
+        `INSERT INTO direct_threads (id, student_a_id, student_b_id, last_message_text, last_sender_id, last_message_at, created_at)
+         VALUES (?, ?, ?, '', NULL, ?, ?)`,
+        [threadId, studentA, studentB, now, now]
+      );
+      existing = { id: threadId };
+    }
+
+    return fetchDirectThreadDetailsFromExec(tx, existing.id, cleanStudent, true);
+  });
+}
+
+async function getDirectThreadDetails({ threadId, studentId, markRead = true }) {
+  await ensureInitialized();
+  return adapter.transaction((tx) =>
+    fetchDirectThreadDetailsFromExec(tx, threadId, studentId, markRead)
+  );
+}
+
+async function listStudentDirectThreads(studentId) {
+  await ensureInitialized();
+  const cleanStudent = String(studentId || '').trim().toUpperCase();
+  if (!cleanStudent) return { threads: [], unreadTotal: 0 };
+
+  const rows = await adapter.all(
+    `SELECT t.id AS thread_id,
+            t.last_message_text,
+            t.last_sender_id,
+            t.last_message_at,
+            t.created_at AS thread_created_at,
+            s.*,
+            EXISTS(
+              SELECT 1 FROM student_connections sc
+              WHERE sc.follower_id = ? AND sc.target_id = s.id
+            ) AS is_saved,
+            (
+              SELECT COUNT(*) FROM direct_messages dm
+              WHERE dm.thread_id = t.id AND dm.sender_id <> ? AND dm.read_at IS NULL
+            ) AS unread_count
+     FROM direct_threads t
+     JOIN students s
+       ON s.id = CASE WHEN t.student_a_id = ? THEN t.student_b_id ELSE t.student_a_id END
+     WHERE t.student_a_id = ? OR t.student_b_id = ?
+     ORDER BY t.last_message_at DESC
+     LIMIT 60`,
+    [cleanStudent, cleanStudent, cleanStudent, cleanStudent, cleanStudent]
+  );
+
+  let unreadTotal = 0;
+  const threads = rows.map((row) => {
+    const unreadCount = Number(row.unread_count || 0);
+    unreadTotal += unreadCount;
+    const peer = formatStudent(row);
+    return {
+      id: row.thread_id,
+      lastMessageText: row.last_message_text || '',
+      lastSenderId: row.last_sender_id || null,
+      lastMessageAt: Number(row.last_message_at),
+      createdAt: Number(row.thread_created_at),
+      unreadCount,
+      peer: {
+        ...peer,
+        isSaved: Boolean(Number(row.is_saved)),
+      },
+    };
+  });
+
+  return { threads, unreadTotal };
+}
+
+async function addDirectMessage({ threadId, senderId, content }) {
+  await ensureInitialized();
+  const cleanThreadId = String(threadId || '').trim().toUpperCase();
+  const cleanSenderId = String(senderId || '').trim().toUpperCase();
+  const cleanContent = String(content || '').trim().slice(0, 1000);
+
+  if (!cleanContent) {
+    throw new Error('Escreva uma mensagem antes de enviar.');
+  }
+
+  return adapter.transaction(async (tx) => {
+    const thread = await tx.get('SELECT * FROM direct_threads WHERE id = ?', [cleanThreadId]);
+    if (!thread) {
+      throw new Error('Conversa direta não encontrada.');
+    }
+    if (thread.student_a_id !== cleanSenderId && thread.student_b_id !== cleanSenderId) {
+      throw makeForbiddenError('Acesso negado: você não participa desta conversa.');
+    }
+
+    const sender = await tx.get('SELECT id, name FROM students WHERE id = ?', [cleanSenderId]);
+    if (!sender) {
+      throw new Error('Remetente não encontrado.');
+    }
+
+    const createdAt = Date.now();
+    const preview = cleanContent.slice(0, 140);
+
+    const info = await tx.run(
+      `INSERT INTO direct_messages (thread_id, sender_id, sender_name, content, read_at, created_at)
+       VALUES (?, ?, ?, ?, NULL, ?)`,
+      [cleanThreadId, cleanSenderId, sender.name, cleanContent, createdAt]
+    );
+
+    await tx.run(
+      `UPDATE direct_threads
+       SET last_message_text = ?, last_sender_id = ?, last_message_at = ?
+       WHERE id = ?`,
+      [preview, cleanSenderId, createdAt, cleanThreadId]
+    );
+
+    const recipientId =
+      thread.student_a_id === cleanSenderId ? thread.student_b_id : thread.student_a_id;
+
+    return {
+      message: {
+        id: Number(info.lastInsertRowid),
+        threadId: cleanThreadId,
+        senderId: cleanSenderId,
+        senderName: sender.name,
+        content: cleanContent,
+        readAt: null,
+        createdAt,
+      },
+      recipientId,
+      senderId: cleanSenderId,
+      threadId: cleanThreadId,
+    };
+  });
+}
+
 async function getPlatformStats() {
   await ensureInitialized();
   const row = await adapter.get(`
@@ -912,5 +1359,13 @@ module.exports = {
   findExpiredActiveRooms,
   submitRating,
   listTransactions,
+  searchDirectoryStudents,
+  saveStudentConnection,
+  removeStudentConnection,
+  listSavedConnections,
+  getOrCreateDirectThread,
+  getDirectThreadDetails,
+  listStudentDirectThreads,
+  addDirectMessage,
   getPlatformStats,
 };

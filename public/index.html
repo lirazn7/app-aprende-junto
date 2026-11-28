@@ -105,10 +105,26 @@
             </span>
           </button>
 
+          <button type="button" class="sidebar-nav-btn" data-nav="network">
+            <span class="sidebar-nav-left">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+              <span>Rede de Estudos</span>
+            </span>
+            <span id="side-saved-badge" class="id-tag hidden">0</span>
+          </button>
+
+          <button type="button" class="sidebar-nav-btn" data-nav="chats">
+            <span class="sidebar-nav-left">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
+              <span>Conversas Diretas</span>
+            </span>
+            <span id="side-dm-badge" class="unread-badge hidden">0</span>
+          </button>
+
           <button type="button" class="sidebar-nav-btn" data-nav="rooms">
             <span class="sidebar-nav-left">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"></rect><line x1="8" y1="10" x2="16" y2="10"></line><line x1="8" y1="14" x2="13" y2="14"></line></svg>
-              <span>Salas de Estudo (ID)</span>
+              <span>Salas de Estudo (15m)</span>
             </span>
             <span id="side-live-badge" class="id-tag hidden">Ao vivo</span>
           </button>
@@ -297,6 +313,130 @@
           </div>
 
           <div id="doubts-list" class="doubts-list" style="margin-top: 12px;"></div>
+        </section>
+
+        <!-- ===============================================================
+             TELA 2B: REDE DE ESTUDOS (PESQUISAR ALUNOS/TUTORES & SALVAR)
+             =============================================================== -->
+        <section id="view-network" class="hidden">
+          <div class="mural-hero-bar">
+            <div class="mural-hero-top">
+              <div>
+                <h1 class="section-title">Rede de Estudos</h1>
+                <p class="section-subtitle">
+                  Pesquise alunos e tutores, <strong>salve parceiros de estudo</strong> e converse sobre Português e Matemática
+                </p>
+              </div>
+              <span class="live-pulse-badge">
+                <span class="pulse-dot" aria-hidden="true"></span>
+                <span id="network-total-counter">Comunidade</span>
+              </span>
+            </div>
+
+            <div class="search-box">
+              <svg class="search-box-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input id="input-search-students" class="input" type="search" placeholder="Pesquisar por nome, código ALU-XXXX ou série..." autocomplete="off" />
+            </div>
+
+            <div class="filter-bar" id="network-filters">
+              <button type="button" class="filter-chip active" data-net-filter="ALL">
+                Todos <span id="net-count-all" class="filter-count">0</span>
+              </button>
+              <button type="button" class="filter-chip" data-net-filter="MATCH">
+                Ensinam o que estudo <span id="net-count-match" class="filter-count">0</span>
+              </button>
+              <button type="button" class="filter-chip" data-net-filter="MATEMATICA">
+                Tutores · Matemática <span id="net-count-mat" class="filter-count">0</span>
+              </button>
+              <button type="button" class="filter-chip" data-net-filter="PORTUGUES">
+                Tutores · Português <span id="net-count-port" class="filter-count">0</span>
+              </button>
+              <button type="button" class="filter-chip" data-net-filter="SAVED">
+                Salvos <span id="net-count-saved" class="filter-count">0</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="students-network-list" class="doubts-list" style="margin-top: 12px;"></div>
+        </section>
+
+        <!-- ===============================================================
+             TELA 2C: CONVERSAS DIRETAS (HISTÓRICO DE PESSOAS CONVERSADAS)
+             =============================================================== -->
+        <section id="view-chats" class="hidden">
+          <div class="mural-hero-bar" style="margin-bottom: 12px;">
+            <div class="mural-hero-top">
+              <div>
+                <h1 class="section-title">Conversas de Estudo</h1>
+                <p class="section-subtitle">
+                  Registro de colegas e tutores com quem você conversou para combinar estudos e tirar dúvidas
+                </p>
+              </div>
+              <button id="btn-chats-find-people" type="button" class="btn btn-secondary btn-sm">
+                + Buscar colegas
+              </button>
+            </div>
+
+            <div id="saved-contacts-section" class="saved-contacts-section">
+              <div class="saved-strip-label">Colegas &amp; Tutores Salvos</div>
+              <div id="saved-contacts-strip" class="saved-contacts-strip"></div>
+            </div>
+          </div>
+
+          <div id="direct-threads-list" class="doubts-list"></div>
+        </section>
+
+        <!-- ===============================================================
+             TELA 2D: CHAT DIRETO 1-A-1 COM COLEGA OU TUTOR (CHAT-XXXX)
+             =============================================================== -->
+        <section id="view-direct-chat" class="hidden">
+          <div class="chat-room-view">
+            <div class="chat-header">
+              <div class="chat-header-top">
+                <div style="display: flex; align-items: center; gap: 9px; min-width: 0; flex: 1;">
+                  <button id="btn-leave-dm-view" class="icon-btn" type="button" title="Voltar para a lista de conversas">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="15 18 9 12 15 6"></polyline>
+                    </svg>
+                  </button>
+                  <div class="avatar avatar-sm" id="dm-peer-avatar">AJ</div>
+                  <div style="min-width: 0; flex: 1;">
+                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                      <strong id="dm-peer-name" style="font-size: 0.96rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Colega</strong>
+                      <span id="dm-peer-id" class="id-tag" style="cursor: pointer;" title="Copiar ID do colega">ALU-0000</span>
+                      <span id="dm-peer-dot" class="presence-dot" title="Presença online"></span>
+                    </div>
+                    <div id="dm-peer-meta" style="font-size: 0.75rem; color: var(--aj-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                      Ensino Médio
+                    </div>
+                  </div>
+                </div>
+
+                <button id="btn-dm-toggle-save" class="btn btn-secondary btn-sm" type="button">
+                  Salvar
+                </button>
+              </div>
+            </div>
+
+            <div class="dm-edu-notice">
+              <span>
+                <strong id="dm-thread-code">CHAT-0000</strong> · Chat direto de acompanhamento de estudos (sem moedas). Para tutorias valendo <strong>+1 moeda</strong>, use o Mural de 15 min.
+              </span>
+            </div>
+
+            <div id="dm-messages" class="chat-messages" role="log" aria-live="polite"></div>
+            <div id="dm-typing" class="typing-indicator"></div>
+
+            <div id="dm-quick-helpers" class="quick-helpers"></div>
+
+            <form id="form-dm-send" class="chat-composer">
+              <input id="input-dm-msg" class="input" type="text" placeholder="Escreva para combinar estudos ou tirar uma dúvida..." maxlength="1000" autocomplete="off" />
+              <button id="btn-dm-send" type="submit" class="btn btn-primary">Enviar</button>
+            </form>
+          </div>
         </section>
 
         <!-- ===============================================================
@@ -490,6 +630,24 @@
         <span>Mural</span>
       </button>
 
+      <button type="button" class="nav-item" data-nav="network">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+          <circle cx="9" cy="7" r="4"></circle>
+          <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+          <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+        </svg>
+        <span>Rede</span>
+      </button>
+
+      <button type="button" class="nav-item" data-nav="chats">
+        <span id="mobile-nav-dm-badge" class="nav-unread-badge hidden">0</span>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+        </svg>
+        <span>Conversas</span>
+      </button>
+
       <button type="button" class="nav-item" data-nav="rooms">
         <span id="mobile-nav-live-dot" class="nav-live-dot hidden"></span>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -497,7 +655,7 @@
           <line x1="8" y1="10" x2="16" y2="10"></line>
           <line x1="8" y1="14" x2="13" y2="14"></line>
         </svg>
-        <span>Salas (ID)</span>
+        <span>Salas 15m</span>
       </button>
 
       <button type="button" class="nav-item" data-nav="profile">
@@ -505,7 +663,7 @@
           <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
           <circle cx="12" cy="7" r="4"></circle>
         </svg>
-        <span>Perfil &amp; Moedas</span>
+        <span>Perfil</span>
       </button>
     </div>
   </nav>

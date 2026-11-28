@@ -15,6 +15,37 @@ const io = new Server(server, {
 
 // Controle de presença em tempo real por sala: Map<roomId, Map<socketId, studentId>>
 const roomPresence = new Map();
+// Controle de presença global de estudantes conectados: Map<studentId, Set<socketId>>
+const onlineStudents = new Map();
+
+function isStudentOnline(studentId) {
+  const cleanId = String(studentId || '').trim().toUpperCase();
+  const sockets = onlineStudents.get(cleanId);
+  return Boolean(sockets && sockets.size > 0);
+}
+
+function trackStudentOnline(studentId, socketId) {
+  const cleanId = String(studentId || '').trim().toUpperCase();
+  if (!cleanId) return;
+  if (!onlineStudents.has(cleanId)) {
+    onlineStudents.set(cleanId, new Set());
+  }
+  onlineStudents.get(cleanId).add(socketId);
+}
+
+function untrackStudentSocket(socketId) {
+  const wentOffline = [];
+  for (const [studentId, sockets] of onlineStudents.entries()) {
+    if (sockets.has(socketId)) {
+      sockets.delete(socketId);
+      if (sockets.size === 0) {
+        onlineStudents.delete(studentId);
+        wentOffline.push(studentId);
+      }
+    }
+  }
+  return wentOffline;
+}
 
 function getRoomPresence(roomId) {
   const cleanRoomId = String(roomId || '').trim().toUpperCase();
@@ -57,7 +88,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use('/api', createApiRouter(io, getRoomPresence));
+app.use('/api', createApiRouter(io, getRoomPresence, isStudentOnline));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
 // Fallback SPA para rotas do cliente
@@ -72,8 +103,13 @@ io.on('connection', (socket) => {
   socket.on('student:identify', ({ studentId } = {}) => {
     if (!studentId) return;
     const cleanId = String(studentId).trim().toUpperCase();
+    const wasOnline = isStudentOnline(cleanId);
     socket.data.studentId = cleanId;
     socket.join(`student:${cleanId}`);
+    trackStudentOnline(cleanId, socket.id);
+    if (!wasOnline) {
+      io.emit('presence:student', { studentId: cleanId, isOnline: true });
+    }
   });
 
   socket.on('room:join', async ({ roomId, studentId } = {}, ack) => {
@@ -150,7 +186,88 @@ io.on('connection', (socket) => {
     }
   });
 
+  // Chat Direto de Estudos (1-para-1 assíncrono / tempo real)
+  socket.on('dm:join', async ({ threadId, studentId } = {}, ack) => {
+    try {
+      const cleanThreadId = String(threadId || '').trim().toUpperCase();
+      const cleanStudentId = String(studentId || '').trim().toUpperCase();
+      const thread = await db.getDirectThreadDetails({
+        threadId: cleanThreadId,
+        studentId: cleanStudentId,
+        markRead: true,
+      });
+
+      if (!thread) {
+        if (typeof ack === 'function') ack({ error: 'Conversa direta não encontrada.' });
+        return;
+      }
+
+      socket.data.studentId = cleanStudentId;
+      trackStudentOnline(cleanStudentId, socket.id);
+      socket.join(`dm:${cleanThreadId}`);
+
+      if (typeof ack === 'function') {
+        ack({
+          ok: true,
+          thread: {
+            ...thread,
+            peer: thread.peer
+              ? { ...thread.peer, isOnline: isStudentOnline(thread.peer.id) }
+              : null,
+          },
+          serverTime: Date.now(),
+        });
+      }
+    } catch (err) {
+      if (typeof ack === 'function') ack({ error: err.message });
+    }
+  });
+
+  socket.on('dm:leave', ({ threadId } = {}) => {
+    if (!threadId) return;
+    socket.leave(`dm:${String(threadId).trim().toUpperCase()}`);
+  });
+
+  socket.on('dm:typing', ({ threadId, studentId, studentName, isTyping } = {}) => {
+    if (!threadId || !studentId) return;
+    const cleanThreadId = String(threadId).trim().toUpperCase();
+    socket.to(`dm:${cleanThreadId}`).emit('dm:typing', {
+      threadId: cleanThreadId,
+      studentId: String(studentId).trim().toUpperCase(),
+      studentName: String(studentName || '').slice(0, 40),
+      isTyping: Boolean(isTyping),
+    });
+  });
+
+  socket.on('dm:message', async ({ threadId, studentId, content } = {}, ack) => {
+    try {
+      const result = await db.addDirectMessage({
+        threadId,
+        senderId: studentId,
+        content,
+      });
+
+      io.to(`dm:${result.threadId}`).emit('dm:new_message', result.message);
+      io.to(`student:${result.senderId}`).emit('dm:inbox_updated', {
+        threadId: result.threadId,
+        message: result.message,
+      });
+      io.to(`student:${result.recipientId}`).emit('dm:inbox_updated', {
+        threadId: result.threadId,
+        message: result.message,
+      });
+
+      if (typeof ack === 'function') ack({ ok: true, message: result.message });
+    } catch (err) {
+      if (typeof ack === 'function') ack({ error: err.message });
+    }
+  });
+
   socket.on('disconnect', () => {
+    const wentOffline = untrackStudentSocket(socket.id);
+    for (const studentId of wentOffline) {
+      io.emit('presence:student', { studentId, isOnline: false });
+    }
     const affected = trackLeaveSocket(socket.id);
     for (const roomId of affected) {
       io.to(`room:${roomId}`).emit('room:presence', {

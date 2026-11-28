@@ -167,7 +167,104 @@ async function run() {
     assert.equal(rateRes.status, 201);
     assert.equal(rateRes.body.ratedStudent.avgRating, 5);
 
-    // 8. Recursos PWA e garantia de ZERO verde no CSS/SVG
+    // 8. Rede de Estudos: Pesquisa de alunos/tutores e salvar conexões (seguir)
+    const searchRes = await request(
+      baseUrl,
+      `/api/students?viewerId=${aprendiz.id}&q=Rafael`
+    );
+    assert.equal(searchRes.status, 200);
+    assert.equal(searchRes.body.students.length, 1);
+    assert.equal(searchRes.body.students[0].id, tutor.id);
+    assert.equal(searchRes.body.students[0].studyMatch, true);
+    assert.equal(searchRes.body.students[0].isSaved, false);
+
+    // Impede salvar a si mesmo
+    const selfSaveRes = await request(baseUrl, `/api/students/${aprendiz.id}/connections`, {
+      method: 'POST',
+      body: JSON.stringify({ targetId: aprendiz.id }),
+    });
+    assert.equal(selfSaveRes.status, 400);
+
+    // Aprendiz salva o Tutor na sua Rede de Estudos
+    const saveConnRes = await request(baseUrl, `/api/students/${aprendiz.id}/connections`, {
+      method: 'POST',
+      body: JSON.stringify({ targetId: tutor.id }),
+    });
+    assert.equal(saveConnRes.status, 201);
+    assert.equal(saveConnRes.body.saved, true);
+    assert.equal(saveConnRes.body.target.id, tutor.id);
+
+    const savedListRes = await request(baseUrl, `/api/students/${aprendiz.id}/connections`);
+    assert.equal(savedListRes.status, 200);
+    assert.equal(savedListRes.body.connections.length, 1);
+    assert.equal(savedListRes.body.connections[0].id, tutor.id);
+
+    // 9. Chat Direto de Estudos: criação idempotente, mensagens, não lidas, histórico e bloqueio 403
+    const dmOpen1 = await request(baseUrl, '/api/chats/direct', {
+      method: 'POST',
+      body: JSON.stringify({ studentId: aprendiz.id, targetId: tutor.id }),
+    });
+    assert.equal(dmOpen1.status, 201);
+    const dmThreadId = dmOpen1.body.thread.id;
+    assert.match(dmThreadId, /^CHAT-\d{4}$/);
+
+    // Chamada invertida (tutor -> aprendiz) retorna exatamente o mesmo CHAT-XXXX sem duplicar
+    const dmOpen2 = await request(baseUrl, '/api/chats/direct', {
+      method: 'POST',
+      body: JSON.stringify({ studentId: tutor.id, targetId: aprendiz.id }),
+    });
+    assert.equal(dmOpen2.status, 201);
+    assert.equal(dmOpen2.body.thread.id, dmThreadId);
+
+    // Aprendiz envia mensagem direta ao Tutor (sem movimentar moedas!)
+    const dmMsg1 = await request(baseUrl, `/api/chats/${dmThreadId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify({
+        senderId: aprendiz.id,
+        content: 'Oi Rafael! Podemos revisar mais um exercício de Funções depois?',
+      }),
+    });
+    assert.equal(dmMsg1.status, 201);
+
+    // Histórico de conversas do Tutor registra Mariana com unreadCount = 1
+    const tutorInboxBefore = await request(baseUrl, `/api/students/${tutor.id}/chats`);
+    assert.equal(tutorInboxBefore.status, 200);
+    assert.equal(tutorInboxBefore.body.unreadTotal, 1);
+    assert.equal(tutorInboxBefore.body.threads.length, 1);
+    assert.equal(tutorInboxBefore.body.threads[0].peer.id, aprendiz.id);
+
+    // Bloqueia acesso de 3º aluno ao chat direto privado
+    const forbiddenDm = await request(
+      baseUrl,
+      `/api/chats/${dmThreadId}?studentId=${outsider.id}`
+    );
+    assert.equal(forbiddenDm.status, 403);
+
+    // Quando o Tutor abre a conversa, as mensagens são marcadas como lidas (unreadTotal = 0)
+    const tutorOpenThread = await request(
+      baseUrl,
+      `/api/chats/${dmThreadId}?studentId=${tutor.id}`
+    );
+    assert.equal(tutorOpenThread.status, 200);
+    assert.equal(tutorOpenThread.body.thread.messages.length, 1);
+
+    const tutorInboxAfter = await request(baseUrl, `/api/students/${tutor.id}/chats`);
+    assert.equal(tutorInboxAfter.body.unreadTotal, 0);
+
+    // Saldo de moedas permanece intacto (sem inflação de moedas no chat direto)
+    const tutorCheckCoins = await request(baseUrl, `/api/students/${tutor.id}`);
+    assert.equal(tutorCheckCoins.body.student.coins, 4);
+
+    // Remover conexão salva funciona corretamente
+    const delConnRes = await request(
+      baseUrl,
+      `/api/students/${aprendiz.id}/connections/${tutor.id}`,
+      { method: 'DELETE' }
+    );
+    assert.equal(delConnRes.status, 200);
+    assert.equal(delConnRes.body.saved, false);
+
+    // 10. Recursos PWA e garantia de ZERO verde no CSS/SVG
     const manifest = await fetch(`${baseUrl}/manifest.webmanifest`);
     assert.equal(manifest.status, 200);
     const sw = await fetch(`${baseUrl}/sw.js`);

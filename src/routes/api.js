@@ -1,7 +1,7 @@
 const express = require('express');
 const db = require('../db');
 
-function createApiRouter(io, getRoomPresence) {
+function createApiRouter(io, getRoomPresence, isStudentOnline = () => false) {
   const router = express.Router();
 
   router.get('/health', async (_req, res) => {
@@ -17,6 +17,29 @@ function createApiRouter(io, getRoomPresence) {
       });
     } catch (err) {
       res.status(500).json({ ok: false, database: db.DB_DRIVER, error: err.message });
+    }
+  });
+
+  // Pesquisa de alunos e tutores da Rede de Estudos
+  router.get('/students', async (req, res) => {
+    try {
+      const savedOnly = req.query.savedOnly === '1' || req.query.savedOnly === 'true';
+      const students = await db.searchDirectoryStudents({
+        viewerId: req.query.viewerId || '',
+        queryText: req.query.q || '',
+        subject: req.query.subject || '',
+        roleFilter: req.query.role || '',
+        savedOnly,
+      });
+      res.json({
+        students: students.map((st) => ({
+          ...st,
+          isOnline: Boolean(isStudentOnline(st.id)),
+        })),
+        serverTime: Date.now(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
     }
   });
 
@@ -79,6 +102,156 @@ function createApiRouter(io, getRoomPresence) {
       res.json({ rooms });
     } catch (err) {
       res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Listar alunos e tutores salvos (seguindo) pelo estudante
+  router.get('/students/:id/connections', async (req, res) => {
+    try {
+      const student = await db.getStudentById(req.params.id);
+      if (!student) {
+        return res.status(404).json({ error: 'Aluno não encontrado.' });
+      }
+      const connections = await db.listSavedConnections(student.id);
+      res.json({
+        connections: connections.map((st) => ({
+          ...st,
+          isOnline: Boolean(isStudentOnline(st.id)),
+        })),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Salvar (seguir) outro aluno ou tutor
+  router.post('/students/:id/connections', async (req, res) => {
+    try {
+      const result = await db.saveStudentConnection({
+        followerId: req.params.id,
+        targetId: req.body?.targetId,
+      });
+      res.status(201).json({
+        ...result,
+        target: {
+          ...result.target,
+          isOnline: Boolean(isStudentOnline(result.target.id)),
+        },
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Remover aluno ou tutor dos salvos
+  router.delete('/students/:id/connections/:targetId', async (req, res) => {
+    try {
+      const result = await db.removeStudentConnection({
+        followerId: req.params.id,
+        targetId: req.params.targetId,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  // Histórico de pessoas conversadas no Chat Direto de Estudos
+  router.get('/students/:id/chats', async (req, res) => {
+    try {
+      const student = await db.getStudentById(req.params.id);
+      if (!student) {
+        return res.status(404).json({ error: 'Aluno não encontrado.' });
+      }
+      const { threads, unreadTotal } = await db.listStudentDirectThreads(student.id);
+      res.json({
+        threads: threads.map((t) => ({
+          ...t,
+          peer: {
+            ...t.peer,
+            isOnline: Boolean(isStudentOnline(t.peer.id)),
+          },
+        })),
+        unreadTotal,
+        serverTime: Date.now(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  // Iniciar ou retomar Chat Direto 1-para-1 entre dois estudantes
+  router.post('/chats/direct', async (req, res) => {
+    try {
+      const thread = await db.getOrCreateDirectThread({
+        studentId: req.body?.studentId,
+        targetId: req.body?.targetId,
+      });
+      res.status(201).json({
+        thread: {
+          ...thread,
+          peer: thread.peer
+            ? { ...thread.peer, isOnline: Boolean(isStudentOnline(thread.peer.id)) }
+            : null,
+        },
+        serverTime: Date.now(),
+      });
+    } catch (err) {
+      res.status(err.statusCode || 400).json({ error: err.message });
+    }
+  });
+
+  // Consultar conversa direta e marcar mensagens recebidas como lidas
+  router.get('/chats/:threadId', async (req, res) => {
+    try {
+      const studentId = String(req.query.studentId || '').trim().toUpperCase();
+      if (!studentId) {
+        return res.status(400).json({ error: 'Informe o studentId para consultar a conversa.' });
+      }
+      const thread = await db.getDirectThreadDetails({
+        threadId: req.params.threadId,
+        studentId,
+        markRead: true,
+      });
+      if (!thread) {
+        return res.status(404).json({ error: 'Conversa direta não encontrada.' });
+      }
+      res.json({
+        thread: {
+          ...thread,
+          peer: thread.peer
+            ? { ...thread.peer, isOnline: Boolean(isStudentOnline(thread.peer.id)) }
+            : null,
+        },
+        serverTime: Date.now(),
+      });
+    } catch (err) {
+      res.status(err.statusCode || 500).json({ error: err.message });
+    }
+  });
+
+  // Enviar mensagem no Chat Direto via HTTP fallback
+  router.post('/chats/:threadId/messages', async (req, res) => {
+    try {
+      const result = await db.addDirectMessage({
+        threadId: req.params.threadId,
+        senderId: req.body?.senderId,
+        content: req.body?.content,
+      });
+
+      io.to(`dm:${result.threadId}`).emit('dm:new_message', result.message);
+      io.to(`student:${result.senderId}`).emit('dm:inbox_updated', {
+        threadId: result.threadId,
+        message: result.message,
+      });
+      io.to(`student:${result.recipientId}`).emit('dm:inbox_updated', {
+        threadId: result.threadId,
+        message: result.message,
+      });
+
+      res.status(201).json({ message: result.message });
+    } catch (err) {
+      res.status(err.statusCode || 400).json({ error: err.message });
     }
   });
 
