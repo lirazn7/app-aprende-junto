@@ -33,11 +33,11 @@ Para viabilizar a **Entrega 3** e os testes com o **Grupo Beta (15 a 30 alunos v
 
 #### Fluxo da Arquitetura Completa
 ![Fluxo da Arquitetura Completa](./docs/diagramas/arquitetura-completa.png)
-- Modelagem BPMN 2.0 editável: [`arquitetura-completa.bpm`](./docs/diagramas/arquitetura-completa.bpm) · [`arquitetura-completa.bpmn`](./docs/diagramas/arquitetura-completa.bpmn) · [`arquitetura-completa.bmp`](./docs/diagramas/arquitetura-completa.bmp)
+- Modelagem BPMN 2.0 editável: [`arquitetura-completa.bpm`](./docs/diagramas/arquitetura-completa.bpm) · [`arquitetura-completa.bpmn`](./docs/diagramas/arquitetura-completa.bpmn) · [`arquitetura-completa.png`](./docs/diagramas/arquitetura-completa.png)
 
 #### Fluxo da Jornada do Usuário Dentro da Arquitetura
 ![Fluxo da Jornada do Usuário Dentro da Arquitetura](./docs/diagramas/jornada-usuario-arquitetura.png)
-- Modelagem BPMN 2.0 editável (Swimlanes): [`jornada-usuario-arquitetura.bpm`](./docs/diagramas/jornada-usuario-arquitetura.bpm) · [`jornada-usuario-arquitetura.bpmn`](./docs/diagramas/jornada-usuario-arquitetura.bpmn) · [`jornada-usuario-arquitetura.bmp`](./docs/diagramas/jornada-usuario-arquitetura.bmp)
+- Modelagem BPMN 2.0 editável (Swimlanes): [`jornada-usuario-arquitetura.bpm`](./docs/diagramas/jornada-usuario-arquitetura.bpm) · [`jornada-usuario-arquitetura.bpmn`](./docs/diagramas/jornada-usuario-arquitetura.bpmn) · [`jornada-usuario-arquitetura.png`](./docs/diagramas/jornada-usuario-arquitetura.png)
 
 ---
 
@@ -144,7 +144,7 @@ Consulte o guia completo em **[DEPLOY.md](DEPLOY.md)** para:
 ```text
 app-aprende-junto/
 ├── docs/
-│   └── diagramas/              # Fluxos em PNG, BPMN 2.0 (.bpm / .bpmn) e Bitmap (.bmp)
+│   └── diagramas/              # Fluxos em PNG e BPMN 2.0 (.bpm / .bpmn)
 ├── public/
 │   ├── css/styles.css          # Variáveis CSS oficiais (Light & Dark Mode, zero verde)
 │   ├── icons/                  # Logo oficial em SVG + ícones PWA 192x192 e 512x512
