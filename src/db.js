@@ -7,11 +7,24 @@ const VALID_SUBJECTS = ['PORTUGUES', 'MATEMATICA'];
 const WELCOME_BONUS_COINS = 3;
 const ROOM_DURATION_SECONDS = 15 * 60; // 15 minutos
 
-const dbPath = process.env.DB_PATH || path.join(process.env.DB_DIR || path.join(__dirname, '..', 'data'), 'aprendejunto.db');
+let dbPath =
+  process.env.DB_PATH ||
+  path.join(process.env.DB_DIR || path.join(__dirname, '..', 'data'), 'aprendejunto.db');
+
 if (dbPath !== ':memory:') {
-  const dir = path.dirname(dbPath);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+  try {
+    const dir = path.dirname(dbPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.accessSync(dir, fs.constants.W_OK);
+  } catch (_) {
+    // Fallback automático caso o ambiente gratuito não tenha volume montado em /data
+    const fallbackDir = path.join(__dirname, '..', 'data');
+    if (!fs.existsSync(fallbackDir)) {
+      fs.mkdirSync(fallbackDir, { recursive: true });
+    }
+    dbPath = path.join(fallbackDir, 'aprendejunto.db');
   }
 }
 const db = new DatabaseSync(dbPath);
