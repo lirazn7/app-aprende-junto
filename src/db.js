@@ -229,7 +229,7 @@ function ensureInitialized() {
   if (!initPromise) {
     initPromise = (async () => {
       await adapter.execMultiple(SCHEMA_SQL);
-      await seedDemoDataIfEmpty();
+      await removeLegacyDemoData();
     })().catch((err) => {
       initPromise = null;
       throw err;
@@ -841,117 +841,55 @@ async function getPlatformStats() {
   };
 }
 
-async function seedDemoDataIfEmpty() {
-  const row = await adapter.get('SELECT COUNT(*) AS c FROM students');
-  if (Number(row?.c || 0) > 0) return;
+async function removeLegacyDemoData() {
+  const hasDemo = await adapter.get(
+    `SELECT 1 AS ok FROM doubts WHERE id IN ('DUV-2001', 'DUV-2002', 'DUV-2003')
+     UNION ALL
+     SELECT 1 AS ok FROM students WHERE id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')
+     LIMIT 1`
+  );
+  if (!hasDemo) return;
 
   await adapter.transaction(async (tx) => {
-    const checkAgain = await tx.get('SELECT COUNT(*) AS c FROM students');
-    if (Number(checkAgain?.c || 0) > 0) return;
+    await tx.run(
+      `DELETE FROM ratings WHERE room_id IN (
+         SELECT id FROM study_rooms
+         WHERE doubt_id IN ('DUV-2001', 'DUV-2002', 'DUV-2003')
+            OR aprendiz_id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')
+            OR tutor_id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')
+       ) OR from_student_id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')
+         OR to_student_id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')`
+    );
 
-    const now = new Date().toISOString();
-    const demoStudents = [
-      {
-        id: 'ALU-1001',
-        name: 'Lucas Mendes',
-        grade: '3º Ano EM · ENEM',
-        coins: 2,
-        teach: ['PORTUGUES'],
-        learn: ['MATEMATICA'],
-        ratingSum: 14,
-        ratingCount: 3,
-      },
-      {
-        id: 'ALU-1002',
-        name: 'Beatriz Oliveira',
-        grade: '2º Ano EM',
-        coins: 3,
-        teach: ['MATEMATICA'],
-        learn: ['PORTUGUES'],
-        ratingSum: 20,
-        ratingCount: 4,
-      },
-      {
-        id: 'ALU-1003',
-        name: 'Gabriel Santos',
-        grade: '9º Ano EF',
-        coins: 2,
-        teach: ['PORTUGUES', 'MATEMATICA'],
-        learn: ['MATEMATICA'],
-        ratingSum: 9,
-        ratingCount: 2,
-      },
-    ];
+    await tx.run(
+      `DELETE FROM room_messages WHERE room_id IN (
+         SELECT id FROM study_rooms
+         WHERE doubt_id IN ('DUV-2001', 'DUV-2002', 'DUV-2003')
+            OR aprendiz_id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')
+            OR tutor_id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')
+       )`
+    );
 
-    for (const st of demoStudents) {
-      await tx.run(
-        `INSERT INTO students (id, name, grade, coins, teach_subjects, learn_subjects, rating_sum, rating_count, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          st.id,
-          st.name,
-          st.grade,
-          st.coins,
-          JSON.stringify(st.teach),
-          JSON.stringify(st.learn),
-          st.ratingSum,
-          st.ratingCount,
-          now,
-        ]
-      );
-      await tx.run(
-        `INSERT INTO coin_transactions (student_id, amount, type, reference_id, description, created_at)
-         VALUES (?, 3, 'WELCOME_BONUS', ?, 'Bônus de boas-vindas AprendeJunto', ?)`,
-        [st.id, st.id, now]
-      );
-    }
+    await tx.run(
+      `DELETE FROM study_rooms
+       WHERE doubt_id IN ('DUV-2001', 'DUV-2002', 'DUV-2003')
+          OR aprendiz_id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')
+          OR tutor_id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')`
+    );
 
-    const demoDoubts = [
-      {
-        id: 'DUV-2001',
-        studentId: 'ALU-1001',
-        subject: 'MATEMATICA',
-        topic: 'Equação de 2º Grau',
-        title: 'Equação de 2º grau com Bhaskara',
-        description:
-          'Travei na hora de achar as raízes de x² - 5x + 6 = 0 quando preciso montar a fórmula de Bhaskara passo a passo.',
-        offsetMs: -12 * 60 * 1000,
-      },
-      {
-        id: 'DUV-2002',
-        studentId: 'ALU-1002',
-        subject: 'PORTUGUES',
-        topic: 'Crase e Regência',
-        title: 'Quando usar crase antes de pronomes e horas?',
-        description:
-          'Estou fazendo exercícios para o ENEM e sempre confundo crase obrigatória em locuções femininas e indicação de horas.',
-        offsetMs: -7 * 60 * 1000,
-      },
-      {
-        id: 'DUV-2003',
-        studentId: 'ALU-1003',
-        subject: 'MATEMATICA',
-        topic: 'Porcentagem e Regra de Três',
-        title: 'Desconto sucessivo de 20% + 10% não dá 30%?',
-        description:
-          'Não entendi por que dois descontos seguidos de 20% e 10% dão 28% no exercício da apostila. Alguém me explica?',
-        offsetMs: -3 * 60 * 1000,
-      },
-    ];
+    await tx.run(
+      `DELETE FROM doubts
+       WHERE id IN ('DUV-2001', 'DUV-2002', 'DUV-2003')
+          OR student_id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')`
+    );
 
-    for (const d of demoDoubts) {
-      const createdAt = new Date(Date.now() + d.offsetMs).toISOString();
-      await tx.run(
-        `INSERT INTO doubts (id, student_id, subject, topic, title, description, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?)`,
-        [d.id, d.studentId, d.subject, d.topic, d.title, d.description, createdAt]
-      );
-      await tx.run(
-        `INSERT INTO coin_transactions (student_id, amount, type, reference_id, description, created_at)
-         VALUES (?, -1, 'DOUBT_POST', ?, ?, ?)`,
-        [d.studentId, d.id, `Pedido de ajuda: ${d.title}`, createdAt]
-      );
-    }
+    await tx.run(
+      `DELETE FROM coin_transactions
+       WHERE student_id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')
+          OR reference_id IN ('DUV-2001', 'DUV-2002', 'DUV-2003')`
+    );
+
+    await tx.run(`DELETE FROM students WHERE id IN ('ALU-1001', 'ALU-1002', 'ALU-1003')`);
   });
 }
 

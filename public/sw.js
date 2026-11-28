@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aprendejunto-shell-v4';
+const CACHE_NAME = 'aprendejunto-shell-v5';
 const APP_SHELL = [
   '/',
   '/index.html',
