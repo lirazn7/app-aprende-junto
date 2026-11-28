@@ -4,8 +4,8 @@
   "description": "AprendeJunto — Plataforma PWA peer-to-peer de microtutoria colaborativa (Português e Matemática) com economia de moedas virtuais.",
   "main": "src/server.js",
   "scripts": {
-    "start": "node --no-warnings src/server.js",
-    "dev": "node --no-warnings --watch src/server.js",
+    "start": "node --no-warnings --env-file-if-exists=.env src/server.js",
+    "dev": "node --no-warnings --env-file-if-exists=.env --watch src/server.js",
     "icons": "node scripts/generate-icons.js",
     "test": "node --no-warnings scripts/smoke-test.js"
   },
@@ -24,6 +24,7 @@
   "author": "EducaTech (Rafael, Igor, Nicoly, Heloá)",
   "license": "MIT",
   "dependencies": {
+    "@libsql/client": "^0.18.0",
     "express": "^4.21.2",
     "socket.io": "^4.8.1"
   }

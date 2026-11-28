@@ -4,12 +4,11 @@ Este documento orienta **como configurar o banco de dados** localmente e **onde 
 
 ---
 
-## 1. Como o Banco de Dados funciona hoje?
+## 1. Como o Banco de Dados funciona hoje? (Dual-Driver: Turso Cloud + SQLite Local)
 
-O projeto utiliza **SQLite relacional nativo do Node.js 22 (`node:sqlite`)** configurado em [src/db.js](src/db.js) com:
-- **`PRAGMA journal_mode = WAL` (Write-Ahead Logging):** permite leituras simultâneas enquanto gravações ocorrem sem travar o mural, garantindo latência `< 10 ms` (muito abaixo da meta de `300 ms` do documento).
-- **Transações ACID (`BEGIN IMMEDIATE ... COMMIT`):** impede saldo negativo ou duplicidade de moedas mesmo se dois tutores clicarem em *Ajudar* no mesmo milissegundo.
-- **Zero configuração manual no computador local:** ao rodar `npm.cmd start`, o arquivo `data/aprendejunto.db` é criado automaticamente com todas as tabelas (`students`, `doubts`, `study_rooms`, `room_messages`, `ratings`, `coin_transactions`) e 3 perfis iniciais de demonstração.
+O projeto possui um adaptador inteligente em [src/db.js](src/db.js) que opera automaticamente em dois modos:
+- **Em Produção (Nuvem Gratuita — Render + Turso Cloud em São Paulo `aws-sa-east-1`):** quando `TURSO_DATABASE_URL` e `TURSO_AUTH_TOKEN` estão configurados nas variáveis de ambiente, o servidor conecta via `@libsql/client/web` ao banco SQLite distribuído do **Turso**. Assim, **mesmo no plano Free (`$0`) do Render**, nenhum cadastro, moeda, dúvida ou histórico de chat é perdido quando o container hiberna ou faz novo deploy!
+- **No Computador Local (Zero Configuração):** se `TURSO_DATABASE_URL` estiver vazio, usa automaticamente o **SQLite nativo do Node.js 22 (`node:sqlite`)** em `data/aprendejunto.db` com `PRAGMA journal_mode = WAL` e transações ACID.
 
 ### Comandos úteis do banco no dia a dia (Local)
 - **Localização do banco local:** `data/aprendejunto.db`

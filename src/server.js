@@ -76,11 +76,11 @@ io.on('connection', (socket) => {
     socket.join(`student:${cleanId}`);
   });
 
-  socket.on('room:join', ({ roomId, studentId } = {}, ack) => {
+  socket.on('room:join', async ({ roomId, studentId } = {}, ack) => {
     try {
       const cleanRoomId = String(roomId || '').trim().toUpperCase();
       const cleanStudentId = String(studentId || '').trim().toUpperCase();
-      const room = db.getRoomDetails(cleanRoomId);
+      const room = await db.getRoomDetails(cleanRoomId);
 
       if (!room) {
         if (typeof ack === 'function') ack({ error: 'Sala não encontrada.' });
@@ -136,9 +136,9 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('room:message', ({ roomId, studentId, content } = {}, ack) => {
+  socket.on('room:message', async ({ roomId, studentId, content } = {}, ack) => {
     try {
-      const message = db.addRoomMessage({
+      const message = await db.addRoomMessage({
         roomId,
         senderId: studentId,
         content,
@@ -162,16 +162,19 @@ io.on('connection', (socket) => {
 });
 
 // Verificador automático do limite de 15 minutos das Salas Rápidas de Estudo
-const expirationTimer = setInterval(() => {
+let checkingExpiredRooms = false;
+const expirationTimer = setInterval(async () => {
+  if (checkingExpiredRooms) return;
+  checkingExpiredRooms = true;
   try {
-    const expiredIds = db.findExpiredActiveRooms();
+    const expiredIds = await db.findExpiredActiveRooms();
     for (const roomId of expiredIds) {
-      const room = db.completeRoom({
+      const room = await db.completeRoom({
         roomId,
         endedByStudentId: null,
         reason: 'TIME_LIMIT_15M',
       });
-      const tutor = db.getStudentById(room.tutor.id);
+      const tutor = await db.getStudentById(room.tutor.id);
 
       io.to(`room:${room.id}`).emit('room:completed', { room });
       io.to(`student:${room.aprendiz.id}`).emit('room:completed_notify', { room });
@@ -179,19 +182,29 @@ const expirationTimer = setInterval(() => {
       if (tutor) {
         io.to(`student:${tutor.id}`).emit('coin:updated', { coins: tutor.coins });
       }
-      io.emit('stats:updated', db.getPlatformStats());
+      io.emit('stats:updated', await db.getPlatformStats());
     }
   } catch (err) {
     console.error('[Timer 15m] Erro ao verificar salas expiradas:', err.message);
+  } finally {
+    checkingExpiredRooms = false;
   }
-}, 3000);
+}, 4000);
 expirationTimer.unref();
 
 if (require.main === module) {
-  server.listen(PORT, () => {
-    console.log(`\n[AprendeJunto PWA] Servidor rodando em http://localhost:${PORT}`);
-    console.log('[AprendeJunto PWA] Matérias ativas no MVP: Português e Matemática\n');
-  });
+  db.ensureInitialized()
+    .then(() => {
+      server.listen(PORT, () => {
+        console.log(`\n[AprendeJunto PWA] Servidor rodando em http://localhost:${PORT}`);
+        console.log(`[AprendeJunto PWA] Driver de Banco: ${db.DB_DRIVER}`);
+        console.log('[AprendeJunto PWA] Matérias ativas no MVP: Português e Matemática\n');
+      });
+    })
+    .catch((err) => {
+      console.error('[AprendeJunto PWA] Falha crítica ao inicializar banco:', err);
+      process.exit(1);
+    });
 }
 
 module.exports = { app, server, io };
