@@ -25,24 +25,31 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <div class="app-shell">
-    <!-- Topo fixo fiel ao Manual de Identidade Visual -->
+    <!-- Topbar com Glassmorphism e Identidade Oficial -->
     <header class="topbar">
       <a href="#mural" class="brand" id="brand-home">
-        <img src="/icons/logo.svg" alt="Logo AprendeJunto" class="brand-logo" width="36" height="33" />
-        <span class="brand-name">AprendeJunto</span>
+        <img src="/icons/logo.svg" alt="Logo AprendeJunto" class="brand-logo" width="38" height="35" />
+        <div class="brand-text-wrap">
+          <span class="brand-name">AprendeJunto</span>
+          <span class="brand-tag">Reforço Colaborativo · Português &amp; Matemática</span>
+        </div>
       </a>
 
       <div class="topbar-actions">
-        <button id="btn-install-pwa" class="btn btn-secondary btn-sm hidden" type="button" title="Instalar aplicativo no celular">
-          Instalar
+        <button id="btn-install-pwa" class="btn btn-secondary btn-sm hidden" type="button" title="Instalar aplicativo">
+          Instalar App
         </button>
 
-        <button id="btn-coins-header" class="coin-badge hidden" type="button" title="Ver extrato de moedas">
+        <button id="btn-header-id" class="header-id-chip hidden" type="button" title="Clique para copiar seu ID de Aluno">
+          <span id="header-student-id">ALU-0000</span>
+        </button>
+
+        <button id="btn-coins-header" class="coin-badge hidden" type="button" title="Abrir carteira e extrato de moedas">
           <span class="coin-dot" aria-hidden="true">1</span>
           <span id="header-coin-count">3</span>
         </button>
 
-        <button id="btn-theme-toggle" class="icon-btn" type="button" aria-label="Alternar tema claro ou escuro" title="Modo noturno / claro">
+        <button id="btn-theme-toggle" class="icon-btn" type="button" aria-label="Alternar tema claro ou escuro" title="Alternar tema claro / escuro">
           <svg id="icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
           </svg>
@@ -61,265 +68,444 @@
       </div>
     </header>
 
-    <!-- Aviso de modo offline -->
-    <div id="offline-banner" class="status-banner hidden">
-      <span>Você está sem internet. Reconecte para atualizar o mural e o chat ao vivo.</span>
-    </div>
+    <!-- Layout Adaptativo: 1 coluna no celular, Sidebar + Painel no Desktop -->
+    <div id="workspace-layout" class="workspace-layout">
+      <!-- Sidebar exclusiva para telas largas (>= 900px) -->
+      <aside id="desktop-sidebar" class="desktop-sidebar">
+        <div class="sidebar-student-card">
+          <div style="display: flex; align-items: center; gap: 11px;">
+            <div id="side-avatar" class="avatar">AJ</div>
+            <div style="min-width: 0;">
+              <div id="side-name" style="font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Estudante</div>
+              <div id="side-grade" style="font-size: 0.78rem; color: var(--aj-muted);">Ensino Médio</div>
+            </div>
+          </div>
 
-    <!-- Atalho rápido quando o aluno possui uma Sala de 15 min em andamento -->
-    <div id="active-room-banner" class="active-room-banner hidden">
-      <div>
-        <strong id="banner-room-label">Sala ativa</strong>
-        <div style="font-size: 0.8rem; opacity: 0.9;" id="banner-room-sub">Chat de 15 min em andamento</div>
-      </div>
-      <button id="btn-return-room" class="btn btn-action btn-sm" type="button">Voltar à Sala</button>
-    </div>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--aj-border);">
+            <span id="side-student-id" class="id-tag" style="cursor: pointer;" title="Copiar meu ID">ALU-0000</span>
+            <span style="font-size: 0.84rem; font-weight: 800;"><span id="side-coins">3</span> moedas</span>
+          </div>
 
-    <!-- ===================================================================
-         TELA 1: CADASTRO E ACESSO POR ID DO ALUNO
-         =================================================================== -->
-    <main id="view-auth" class="card">
-      <div style="text-align: center; margin-bottom: 16px;">
-        <img src="/icons/logo.svg" alt="AprendeJunto" width="68" height="62" />
-        <h1 class="section-title" style="margin-top: 8px;">Conhecimento cresce compartilhado</h1>
-        <p class="section-subtitle">
-          Tire dúvidas de <strong>Português</strong> e <strong>Matemática</strong> em salas rápidas de 15 min de aluno para aluno. Sem mensalidades.
-        </p>
-      </div>
-
-      <div class="segmented-tabs" role="tablist">
-        <button class="segmented-tab active" data-auth-tab="register" type="button">Criar Perfil (+3 moedas)</button>
-        <button class="segmented-tab" data-auth-tab="login" type="button">Entrar com ID</button>
-      </div>
-
-      <!-- Formulário de Cadastro -->
-      <form id="form-register">
-        <div class="form-group">
-          <label class="form-label" for="reg-name">Seu nome ou apelido</label>
-          <input id="reg-name" class="input" type="text" placeholder="Ex.: Lucas Silva" maxlength="60" required />
+          <button id="btn-sidebar-ask" type="button" class="btn btn-primary btn-block">
+            + Pedir ajuda (–1 moeda)
+          </button>
         </div>
 
-        <div class="form-group">
-          <label class="form-label" for="reg-grade">Série / Etapa atual</label>
-          <select id="reg-grade" class="select">
-            <option value="8º ou 9º Ano EF">8º ou 9º Ano (Fundamental II)</option>
-            <option value="1º Ano EM">1º Ano do Ensino Médio</option>
-            <option value="2º Ano EM">2º Ano do Ensino Médio</option>
-            <option value="3º Ano EM · ENEM" selected>3º Ano EM / Preparação ENEM</option>
-            <option value="Jovem Aprendiz">Jovem Aprendiz</option>
-          </select>
-        </div>
+        <nav class="sidebar-nav-card" aria-label="Menu lateral">
+          <button type="button" class="sidebar-nav-btn active" data-nav="mural">
+            <span class="sidebar-nav-left">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+              <span>Mural de Dúvidas</span>
+            </span>
+          </button>
 
-        <div class="form-group">
-          <span class="form-label">Tenho facilidade e posso ensinar (Tutor · +1 moeda)</span>
-          <div class="subject-grid" id="reg-teach-grid">
-            <button type="button" class="subject-toggle selected" data-subject="PORTUGUES">Português</button>
-            <button type="button" class="subject-toggle" data-subject="MATEMATICA">Matemática</button>
+          <button type="button" class="sidebar-nav-btn" data-nav="rooms">
+            <span class="sidebar-nav-left">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"></rect><line x1="8" y1="10" x2="16" y2="10"></line><line x1="8" y1="14" x2="13" y2="14"></line></svg>
+              <span>Salas de Estudo (ID)</span>
+            </span>
+            <span id="side-live-badge" class="id-tag hidden">Ao vivo</span>
+          </button>
+
+          <button type="button" class="sidebar-nav-btn" data-nav="profile">
+            <span class="sidebar-nav-left">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+              <span>Perfil &amp; Carteira</span>
+            </span>
+          </button>
+        </nav>
+
+        <div class="sidebar-student-card" style="gap: 8px;">
+          <div style="font-size: 0.78rem; font-weight: 800; color: var(--aj-muted); text-transform: uppercase; letter-spacing: 0.04em;">
+            Pulso da Comunidade
+          </div>
+          <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
+            <span>Dúvidas em aberto</span>
+            <strong id="side-stat-open">0</strong>
+          </div>
+          <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
+            <span>Salas de 15m ativas</span>
+            <strong id="side-stat-active">0</strong>
+          </div>
+          <div style="display: flex; justify-content: space-between; font-size: 0.85rem;">
+            <span>Tutorias concluídas</span>
+            <strong id="side-stat-done">0</strong>
           </div>
         </div>
+      </aside>
 
-        <div class="form-group">
-          <span class="form-label">Tenho dificuldade e busco ajuda (Aprendiz · -1 moeda)</span>
-          <div class="subject-grid" id="reg-learn-grid">
-            <button type="button" class="subject-toggle" data-subject="PORTUGUES">Português</button>
-            <button type="button" class="subject-toggle selected" data-subject="MATEMATICA">Matemática</button>
+      <!-- Área Principal -->
+      <div class="workspace-main">
+        <!-- Aviso de modo offline -->
+        <div id="offline-banner" class="status-banner hidden">
+          <span>Sem conexão com a internet. Assim que o sinal voltar, o mural sincronizará automaticamente.</span>
+        </div>
+
+        <!-- Banner de Sala de 15m em andamento -->
+        <div id="active-room-banner" class="active-room-banner hidden">
+          <div>
+            <strong id="banner-room-label" style="display: block;">Sala ativa</strong>
+            <span style="font-size: 0.81rem; opacity: 0.92;" id="banner-room-sub">Microtutoria de 15 min em andamento</span>
           </div>
+          <button id="btn-return-room" class="btn btn-action btn-sm" type="button">Retomar Chat</button>
         </div>
 
-        <button type="submit" class="btn btn-primary btn-block">
-          Gerar meu ID de Aluno (+3 moedas bônus)
-        </button>
-      </form>
+        <!-- ===============================================================
+             TELA 1: ONBOARDING, CADASTRO E LOGIN POR ID
+             =============================================================== -->
+        <main id="view-auth" class="auth-wrap">
+          <div class="card">
+            <div style="text-align: center;">
+              <span class="auth-hero-pill">EducaTech · 100% Gratuito</span>
+              <div style="margin-bottom: 6px;">
+                <img src="/icons/logo.svg" alt="AprendeJunto" width="64" height="58" />
+              </div>
+              <h1 class="section-title">Destrave seus estudos em 15 minutos</h1>
+              <p class="section-subtitle">
+                Microtutorias ao vivo de aluno para aluno em <strong>Português</strong> e <strong>Matemática</strong>.
+              </p>
+            </div>
 
-      <!-- Formulário de Login por ID do Aluno -->
-      <form id="form-login" class="hidden">
-        <div class="form-group">
-          <label class="form-label" for="login-student-id">Digite seu ID de Aluno</label>
-          <input id="login-student-id" class="input" type="text" placeholder="Ex.: ALU-1001" maxlength="16" required />
-          <span class="form-hint">Use seu código único para acessar suas moedas e entrar nas salas de chat.</span>
-        </div>
+            <div class="how-it-works-strip">
+              <div class="step-mini-card">
+                <div class="step-mini-num">1</div>
+                <div class="step-mini-text">Ganhe 3 moedas de boas-vindas</div>
+              </div>
+              <div class="step-mini-card">
+                <div class="step-mini-num">2</div>
+                <div class="step-mini-text">Peça ajuda no mural por 1 moeda</div>
+              </div>
+              <div class="step-mini-card">
+                <div class="step-mini-num">3</div>
+                <div class="step-mini-text">Ensine colegas e ganhe +1 moeda</div>
+              </div>
+            </div>
 
-        <button type="submit" class="btn btn-primary btn-block">Acessar minha conta</button>
+            <div class="segmented-tabs" role="tablist">
+              <button class="segmented-tab active" data-auth-tab="register" type="button">Criar Perfil (+3 moedas)</button>
+              <button class="segmented-tab" data-auth-tab="login" type="button">Já tenho ID</button>
+            </div>
 
-        <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--aj-border);">
-          <span class="form-hint">Perfis de demonstração prontos para testar em duas abas:</span>
-          <div class="demo-accounts">
-            <button type="button" class="helper-chip" data-demo-id="ALU-1001">ALU-1001 (Lucas)</button>
-            <button type="button" class="helper-chip" data-demo-id="ALU-1002">ALU-1002 (Beatriz)</button>
-            <button type="button" class="helper-chip" data-demo-id="ALU-1003">ALU-1003 (Gabriel)</button>
-          </div>
-        </div>
-      </form>
-    </main>
+            <!-- Cadastro -->
+            <form id="form-register">
+              <div class="form-group">
+                <label class="form-label" for="reg-name">Como quer ser chamado(a)?</label>
+                <input id="reg-name" class="input" type="text" placeholder="Ex.: Lucas Silva" maxlength="60" required />
+              </div>
 
-    <!-- ===================================================================
-         TELA 2: MURAL DE DÚVIDAS (FEED EM TEMPO REAL)
-         =================================================================== -->
-    <section id="view-mural" class="hidden">
-      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px;">
-        <div>
-          <h1 class="section-title">Mural de Dúvidas</h1>
-          <p class="section-subtitle">Seu ID: <strong id="mural-my-id" class="id-tag">ALU-0000</strong> · Ajude um colega e ganhe +1 moeda</p>
-        </div>
-      </div>
+              <div class="form-group">
+                <label class="form-label" for="reg-grade">Sua série ou etapa atual</label>
+                <select id="reg-grade" class="select">
+                  <option value="8º ou 9º Ano EF">8º ou 9º Ano (Fundamental II)</option>
+                  <option value="1º Ano EM">1º Ano do Ensino Médio</option>
+                  <option value="2º Ano EM">2º Ano do Ensino Médio</option>
+                  <option value="3º Ano EM · ENEM" selected>3º Ano EM / Preparação ENEM</option>
+                  <option value="Jovem Aprendiz">Jovem Aprendiz</option>
+                </select>
+              </div>
 
-      <div class="filter-bar" id="mural-filters" style="margin-bottom: 12px;">
-        <button type="button" class="filter-chip active" data-filter="ALL">Todas</button>
-        <button type="button" class="filter-chip" data-filter="MATEMATICA">Matemática</button>
-        <button type="button" class="filter-chip" data-filter="PORTUGUES">Português</button>
-        <button type="button" class="filter-chip" data-filter="RECOMMENDED">Posso ensinar</button>
-      </div>
+              <div class="form-group">
+                <span class="form-label">Posso ensinar colegas (Tutor · ganha +1 moeda)</span>
+                <div class="subject-grid" id="reg-teach-grid">
+                  <button type="button" class="subject-toggle selected" data-subject="PORTUGUES">
+                    <span class="subject-toggle-head">Português</span>
+                    <span class="subject-toggle-sub">Gramática, Crase, Redação</span>
+                  </button>
+                  <button type="button" class="subject-toggle" data-subject="MATEMATICA">
+                    <span class="subject-toggle-head">Matemática</span>
+                    <span class="subject-toggle-sub">Bhaskara, Funções, ENEM</span>
+                  </button>
+                </div>
+              </div>
 
-      <div id="doubts-list" class="doubts-list"></div>
-    </section>
+              <div class="form-group">
+                <span class="form-label">Preciso de reforço (Aprendiz · usa 1 moeda)</span>
+                <div class="subject-grid" id="reg-learn-grid">
+                  <button type="button" class="subject-toggle" data-subject="PORTUGUES">
+                    <span class="subject-toggle-head">Português</span>
+                    <span class="subject-toggle-sub">Interpretação e Regras</span>
+                  </button>
+                  <button type="button" class="subject-toggle selected" data-subject="MATEMATICA">
+                    <span class="subject-toggle-head">Matemática</span>
+                    <span class="subject-toggle-sub">Cálculos e Exercícios</span>
+                  </button>
+                </div>
+              </div>
 
-    <!-- ===================================================================
-         TELA 3: MINHAS SALAS & ENTRAR POR ID DA SALA
-         =================================================================== -->
-    <section id="view-rooms" class="hidden">
-      <div class="card" style="margin-bottom: 14px;">
-        <h2 class="section-title" style="font-size: 1.1rem;">Entrar direto pelo ID da Sala</h2>
-        <p class="section-subtitle" style="margin-bottom: 12px;">
-          Informe o código da sala (<strong>SALA-XXXX</strong>) vinculada ao seu ID de aluno (<span id="rooms-my-id" class="id-tag">ALU-0000</span>).
-        </p>
-        <form id="form-join-by-id" class="join-room-form">
-          <input id="input-room-code" class="input" type="text" placeholder="Ex.: SALA-1234" maxlength="16" required />
-          <button type="submit" class="btn btn-primary">Entrar</button>
-        </form>
-      </div>
-
-      <h2 class="section-title" style="font-size: 1.1rem; margin-bottom: 10px;">Suas Salas de Estudo (15 min)</h2>
-      <div id="my-rooms-list" class="doubts-list"></div>
-    </section>
-
-    <!-- ===================================================================
-         TELA 4: SALA RÁPIDA DE ESTUDO (CHAT AO VIVO · 15 MIN)
-         =================================================================== -->
-    <section id="view-chat-room" class="hidden">
-      <div class="chat-room-view">
-        <div class="chat-header">
-          <div class="chat-header-top">
-            <div style="display: flex; align-items: center; gap: 8px;">
-              <button id="btn-leave-room-view" class="icon-btn" type="button" title="Voltar ao mural">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="15 18 9 12 15 6"></polyline>
-                </svg>
+              <button type="submit" class="btn btn-primary btn-block">
+                Começar agora (+3 moedas grátis)
               </button>
+            </form>
+
+            <!-- Acesso por ID -->
+            <form id="form-login" class="hidden">
+              <div class="form-group">
+                <label class="form-label" for="login-student-id">Seu ID de Aluno</label>
+                <input id="login-student-id" class="input" type="text" placeholder="Ex.: ALU-1001" maxlength="16" style="text-transform: uppercase; font-weight: 700;" required />
+                <span class="form-hint">Digite seu código único para recuperar moedas, histórico e salas ativas.</span>
+              </div>
+
+              <button type="submit" class="btn btn-primary btn-block">Entrar na plataforma</button>
+
+              <div style="margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--aj-border);">
+                <span class="form-hint" style="display: block; font-weight: 700; margin-bottom: 6px;">
+                  Acesso rápido para demonstração / teste em 2 abas:
+                </span>
+                <div class="demo-cards-grid">
+                  <button type="button" class="demo-account-card" data-demo-id="ALU-1001">
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                      <span class="avatar avatar-sm">LM</span>
+                      <div>
+                        <div style="font-weight: 800; font-size: 0.88rem;">Lucas Mendes · 3º EM</div>
+                        <div style="font-size: 0.75rem; color: var(--aj-muted);">Ensina Português · Aprende Matemática</div>
+                      </div>
+                    </div>
+                    <span class="id-tag">ALU-1001</span>
+                  </button>
+
+                  <button type="button" class="demo-account-card" data-demo-id="ALU-1002">
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                      <span class="avatar avatar-sm">BO</span>
+                      <div>
+                        <div style="font-weight: 800; font-size: 0.88rem;">Beatriz Oliveira · 2º EM</div>
+                        <div style="font-size: 0.75rem; color: var(--aj-muted);">Ensina Matemática · Aprende Português</div>
+                      </div>
+                    </div>
+                    <span class="id-tag">ALU-1002</span>
+                  </button>
+
+                  <button type="button" class="demo-account-card" data-demo-id="ALU-1003">
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                      <span class="avatar avatar-sm">GS</span>
+                      <div>
+                        <div style="font-weight: 800; font-size: 0.88rem;">Gabriel Santos · 9º EF</div>
+                        <div style="font-size: 0.75rem; color: var(--aj-muted);">Ensina Ambas · Aprende Matemática</div>
+                      </div>
+                    </div>
+                    <span class="id-tag">ALU-1003</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </main>
+
+        <!-- ===============================================================
+             TELA 2: MURAL DE DÚVIDAS MODERNIZADO
+             =============================================================== -->
+        <section id="view-mural" class="hidden">
+          <div class="mural-hero-bar">
+            <div class="mural-hero-top">
               <div>
-                <div style="display: flex; align-items: center; gap: 6px;">
+                <h1 class="section-title">Mural de Dúvidas</h1>
+                <p class="section-subtitle">Escolha uma dúvida, explique em até 15 min e ganhe <strong>+1 moeda</strong></p>
+              </div>
+              <span class="live-pulse-badge">
+                <span class="pulse-dot" aria-hidden="true"></span>
+                <span id="mural-live-counter">Em tempo real</span>
+              </span>
+            </div>
+
+            <div class="search-box">
+              <svg class="search-box-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+              </svg>
+              <input id="input-search-doubts" class="input" type="search" placeholder="Buscar por assunto, palavra-chave ou ID (ex: Bhaskara, Crase)..." autocomplete="off" />
+            </div>
+
+            <div class="filter-bar" id="mural-filters">
+              <button type="button" class="filter-chip active" data-filter="ALL">
+                Todas <span id="count-all" class="filter-count">0</span>
+              </button>
+              <button type="button" class="filter-chip" data-filter="MATEMATICA">
+                Matemática <span id="count-mat" class="filter-count">0</span>
+              </button>
+              <button type="button" class="filter-chip" data-filter="PORTUGUES">
+                Português <span id="count-port" class="filter-count">0</span>
+              </button>
+              <button type="button" class="filter-chip" data-filter="RECOMMENDED">
+                Para mim <span id="count-rec" class="filter-count">0</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="doubts-list" class="doubts-list" style="margin-top: 12px;"></div>
+        </section>
+
+        <!-- ===============================================================
+             TELA 3: SALAS DE ESTUDO & ACESSO DIRETO POR ID
+             =============================================================== -->
+        <section id="view-rooms" class="hidden">
+          <div class="card" style="margin-bottom: 14px;">
+            <h2 class="section-title" style="font-size: 1.12rem;">Entrar direto pelo ID da Sala</h2>
+            <p class="section-subtitle" style="margin-bottom: 12px;">
+              Conecte-se informando o código da sala (<strong>SALA-XXXX</strong>) vinculada ao seu ID (<span id="rooms-my-id" class="id-tag">ALU-0000</span>).
+            </p>
+            <form id="form-join-by-id" class="join-room-form">
+              <input id="input-room-code" class="input" type="text" placeholder="Ex.: SALA-1234" maxlength="16" required />
+              <button type="submit" class="btn btn-primary">Acessar Sala</button>
+            </form>
+          </div>
+
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+            <h2 class="section-title" style="font-size: 1.12rem;">Suas Salas de Estudo (15 min)</h2>
+          </div>
+          <div id="my-rooms-list" class="doubts-list"></div>
+        </section>
+
+        <!-- ===============================================================
+             TELA 4: SALA RÁPIDA DE 15 MINUTOS (CHAT AO VIVO)
+             =============================================================== -->
+        <section id="view-chat-room" class="hidden">
+          <div class="chat-room-view">
+            <div class="chat-header">
+              <div class="chat-header-top">
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <button id="btn-leave-room-view" class="icon-btn" type="button" title="Voltar ao mural (a sala continua ativa)">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="15 18 9 12 15 6"></polyline>
+                    </svg>
+                  </button>
                   <strong id="chat-room-id-badge" class="id-tag" style="cursor: pointer;" title="Clique para copiar o ID da Sala">SALA-0000</strong>
                   <span id="chat-room-subject" class="subject-pill">Matemática</span>
+                </div>
+
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <span id="chat-timer" class="timer-pill" title="Tempo restante da microtutoria de 15 minutos">15:00</span>
+                  <button id="btn-complete-room" class="btn btn-action btn-sm" type="button" title="Encerrar sala e creditar +1 moeda ao Tutor">
+                    Concluir
+                  </button>
+                </div>
+              </div>
+
+              <!-- Identificação clara de Aprendiz e Tutor com presença ao vivo -->
+              <div class="participants-bar">
+                <div class="participant-chip">
+                  <div>
+                    <div style="font-weight: 800;" id="chat-aprendiz-name">Aprendiz</div>
+                    <div style="color: var(--aj-muted); font-size: 0.72rem;">Aprendiz · <span id="chat-aprendiz-id">ALU-0000</span></div>
+                  </div>
+                  <span id="dot-aprendiz" class="presence-dot" title="Status na sala"></span>
+                </div>
+
+                <div class="participant-chip">
+                  <div>
+                    <div style="font-weight: 800;" id="chat-tutor-name">Tutor</div>
+                    <div style="color: var(--aj-muted); font-size: 0.72rem;">Tutor · <span id="chat-tutor-id">ALU-0000</span></div>
+                  </div>
+                  <span id="dot-tutor" class="presence-dot" title="Status na sala"></span>
                 </div>
               </div>
             </div>
 
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <span id="chat-timer" class="timer-pill" title="Limite de 15 minutos da microtutoria">15:00</span>
-              <button id="btn-complete-room" class="btn btn-action btn-sm" type="button" title="Marcar dúvida como resolvida e creditar moeda ao tutor">
-                Concluir
+            <!-- Barra visual regressiva de 15 minutos -->
+            <div class="timer-progress-track" aria-hidden="true">
+              <div id="chat-timer-bar" class="timer-progress-bar"></div>
+            </div>
+
+            <!-- Enunciado retrátil para liberar área útil no celular -->
+            <div class="chat-doubt-context">
+              <div id="btn-toggle-context" class="context-toggle-row">
+                <strong id="chat-doubt-title" style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Título da dúvida</strong>
+                <button type="button" id="label-toggle-context" class="context-toggle-btn">Ocultar detalhes</button>
+              </div>
+              <div id="chat-doubt-desc" style="color: var(--aj-muted); margin-top: 4px;"></div>
+            </div>
+
+            <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
+            <div id="chat-typing" class="typing-indicator"></div>
+
+            <!-- Chips de apoio pedagógico para Português e Matemática -->
+            <div id="chat-quick-helpers" class="quick-helpers"></div>
+
+            <form id="form-chat-send" class="chat-composer">
+              <input id="input-chat-msg" class="input" type="text" placeholder="Explique passo a passo..." maxlength="1000" autocomplete="off" />
+              <button id="btn-send-msg" type="submit" class="btn btn-primary">Enviar</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- ===============================================================
+             TELA 5: PERFIL DO ESTUDANTE & CARTEIRA TRANSPARENTE
+             =============================================================== -->
+        <section id="view-profile" class="hidden">
+          <div class="card" style="margin-bottom: 14px;">
+            <div class="profile-header-row">
+              <div class="profile-identity">
+                <div id="prof-avatar" class="avatar avatar-lg">AJ</div>
+                <div>
+                  <h1 class="section-title" id="prof-name">Nome do Aluno</h1>
+                  <p class="section-subtitle" id="prof-grade">3º Ano EM</p>
+                </div>
+              </div>
+              <button id="btn-copy-my-id" type="button" class="id-tag" style="padding: 7px 13px; font-size: 0.84rem; cursor: pointer;" title="Copiar meu ID de Aluno">
+                ALU-0000
               </button>
             </div>
-          </div>
 
-          <!-- Identificação explícita do ID de cada aluno na sala -->
-          <div class="participants-bar">
-            <div class="participant-chip">
-              <div>
-                <div style="font-weight: 800;" id="chat-aprendiz-name">Aprendiz</div>
-                <div style="color: var(--aj-muted); font-size: 0.72rem;">Aprendiz · <span id="chat-aprendiz-id">ALU-0000</span></div>
+            <div class="stats-grid">
+              <div class="stat-box">
+                <div class="stat-value" id="prof-coins">3</div>
+                <div class="stat-label">Saldo Moedas</div>
               </div>
-              <span id="dot-aprendiz" class="presence-dot" title="Status de conexão"></span>
+              <div class="stat-box">
+                <div class="stat-value" id="prof-taught">0</div>
+                <div class="stat-label">Tutorias Dadas</div>
+              </div>
+              <div class="stat-box">
+                <div class="stat-value" id="prof-rating">—</div>
+                <div class="stat-label">Didática ★</div>
+              </div>
             </div>
 
-            <div class="participant-chip">
-              <div>
-                <div style="font-weight: 800;" id="chat-tutor-name">Tutor</div>
-                <div style="color: var(--aj-muted); font-size: 0.72rem;">Tutor · <span id="chat-tutor-id">ALU-0000</span></div>
+            <div class="form-group">
+              <span class="form-label">Matérias que posso ensinar (Tutor):</span>
+              <div class="subject-grid" id="prof-teach-grid">
+                <button type="button" class="subject-toggle" data-subject="PORTUGUES">
+                  <span class="subject-toggle-head">Português</span>
+                  <span class="subject-toggle-sub">Receber destaque no mural</span>
+                </button>
+                <button type="button" class="subject-toggle" data-subject="MATEMATICA">
+                  <span class="subject-toggle-head">Matemática</span>
+                  <span class="subject-toggle-sub">Receber destaque no mural</span>
+                </button>
               </div>
-              <span id="dot-tutor" class="presence-dot" title="Status de conexão"></span>
+            </div>
+
+            <div class="form-group">
+              <span class="form-label">Matérias em que busco reforço (Aprendiz):</span>
+              <div class="subject-grid" id="prof-learn-grid">
+                <button type="button" class="subject-toggle" data-subject="PORTUGUES">
+                  <span class="subject-toggle-head">Português</span>
+                  <span class="subject-toggle-sub">Foco de estudo</span>
+                </button>
+                <button type="button" class="subject-toggle" data-subject="MATEMATICA">
+                  <span class="subject-toggle-head">Matemática</span>
+                  <span class="subject-toggle-sub">Foco de estudo</span>
+                </button>
+              </div>
+            </div>
+
+            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+              <button id="btn-save-profile" type="button" class="btn btn-primary" style="flex: 2;">Salvar preferências</button>
+              <button id="btn-logout" type="button" class="btn btn-secondary" style="flex: 1;">Trocar de conta</button>
             </div>
           </div>
-        </div>
 
-        <div class="chat-doubt-context">
-          <strong id="chat-doubt-title">Título da dúvida</strong>
-          <div id="chat-doubt-desc" style="color: var(--aj-muted); margin-top: 2px;"></div>
-        </div>
-
-        <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
-        <div id="chat-typing" class="typing-indicator"></div>
-
-        <!-- Atalhos rápidos para explicar Português e Matemática no celular -->
-        <div id="chat-quick-helpers" class="quick-helpers"></div>
-
-        <form id="form-chat-send" class="chat-composer">
-          <input id="input-chat-msg" class="input" type="text" placeholder="Explique passo a passo no chat..." maxlength="1000" autocomplete="off" />
-          <button id="btn-send-msg" type="submit" class="btn btn-primary">Enviar</button>
-        </form>
+          <div class="card">
+            <h2 class="section-title" style="font-size: 1.08rem;">Extrato Transparente de Moedas</h2>
+            <p class="section-subtitle" style="margin-bottom: 10px;">
+              Pedir ajuda debita 1 moeda · Concluir uma tutoria credita +1 moeda ao Tutor
+            </p>
+            <div id="transactions-list"></div>
+          </div>
+        </section>
       </div>
-    </section>
-
-    <!-- ===================================================================
-         TELA 5: PERFIL DO ALUNO & EXTRATO DE MOEDAS
-         =================================================================== -->
-    <section id="view-profile" class="hidden">
-      <div class="card" style="margin-bottom: 14px;">
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
-          <div>
-            <h1 class="section-title" id="prof-name">Nome do Aluno</h1>
-            <p class="section-subtitle" id="prof-grade">3º Ano EM</p>
-          </div>
-          <button id="btn-copy-my-id" type="button" class="id-tag" style="padding: 6px 12px; font-size: 0.86rem; cursor: pointer;" title="Copiar ID do Aluno">
-            ALU-0000
-          </button>
-        </div>
-
-        <div class="stats-grid">
-          <div class="stat-box">
-            <div class="stat-value" id="prof-coins">3</div>
-            <div class="stat-label">Moedas</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-value" id="prof-taught">0</div>
-            <div class="stat-label">Tutorias dadas</div>
-          </div>
-          <div class="stat-box">
-            <div class="stat-value" id="prof-rating">—</div>
-            <div class="stat-label">Didática ★</div>
-          </div>
-        </div>
-
-        <div class="form-group" style="margin-top: 12px;">
-          <span class="form-label">Posso ensinar (Tutor):</span>
-          <div class="subject-grid" id="prof-teach-grid">
-            <button type="button" class="subject-toggle" data-subject="PORTUGUES">Português</button>
-            <button type="button" class="subject-toggle" data-subject="MATEMATICA">Matemática</button>
-          </div>
-        </div>
-
-        <div class="form-group">
-          <span class="form-label">Busco reforço (Aprendiz):</span>
-          <div class="subject-grid" id="prof-learn-grid">
-            <button type="button" class="subject-toggle" data-subject="PORTUGUES">Português</button>
-            <button type="button" class="subject-toggle" data-subject="MATEMATICA">Matemática</button>
-          </div>
-        </div>
-
-        <div style="display: flex; gap: 8px;">
-          <button id="btn-save-profile" type="button" class="btn btn-primary" style="flex: 1;">Salvar matérias</button>
-          <button id="btn-logout" type="button" class="btn btn-secondary">Trocar ID</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2 class="section-title" style="font-size: 1.05rem; margin-bottom: 6px;">Extrato Transparente de Moedas</h2>
-        <p class="section-subtitle" style="margin-bottom: 10px;">Pedir ajuda debita 1 moeda · Ensinar um colega credita 1 moeda</p>
-        <div id="transactions-list"></div>
-      </div>
-    </section>
+    </div>
   </div>
 
-  <!-- Botão primário fixo do Mural fiel ao guia ("+ Pedir ajuda (-1 moeda)") -->
+  <!-- CTA Flutuante Mobile ("+ Pedir ajuda (-1 moeda)") -->
   <div id="floating-ask-cta" class="floating-cta-wrap hidden">
     <div class="floating-cta-inner">
       <button id="btn-open-ask-modal" type="button" class="btn btn-primary btn-block">
@@ -328,8 +514,8 @@
     </div>
   </div>
 
-  <!-- Navegação Inferior -->
-  <nav id="bottom-nav" class="bottom-nav hidden" aria-label="Navegação principal">
+  <!-- Navegação Mobile Inferior -->
+  <nav id="bottom-nav" class="bottom-nav hidden" aria-label="Navegação inferior">
     <div class="bottom-nav-inner">
       <button type="button" class="nav-item active" data-nav="mural">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -339,6 +525,7 @@
       </button>
 
       <button type="button" class="nav-item" data-nav="rooms">
+        <span id="mobile-nav-live-dot" class="nav-live-dot hidden"></span>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="4" width="18" height="16" rx="3"></rect>
           <line x1="8" y1="10" x2="16" y2="10"></line>
@@ -352,7 +539,7 @@
           <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
           <circle cx="12" cy="7" r="4"></circle>
         </svg>
-        <span>Perfil & Moedas</span>
+        <span>Perfil &amp; Moedas</span>
       </button>
     </div>
   </nav>
@@ -363,16 +550,22 @@
   <div id="modal-ask" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-ask-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h2 id="modal-ask-title" class="section-title" style="font-size: 1.15rem;">Pedir ajuda no Mural</h2>
-        <button id="btn-close-ask-modal" type="button" class="icon-btn" aria-label="Fechar">✕</button>
+        <h2 id="modal-ask-title" class="section-title" style="font-size: 1.18rem;">Pedir ajuda no Mural</h2>
+        <button id="btn-close-ask-modal" type="button" class="icon-btn" aria-label="Fechar janela">✕</button>
       </div>
 
       <form id="form-ask-doubt">
         <div class="form-group">
-          <span class="form-label">Matéria (escopo MVP)</span>
+          <span class="form-label">Qual é a disciplina?</span>
           <div class="subject-grid" id="ask-subject-grid">
-            <button type="button" class="subject-toggle selected" data-ask-subject="MATEMATICA">Matemática</button>
-            <button type="button" class="subject-toggle" data-ask-subject="PORTUGUES">Português</button>
+            <button type="button" class="subject-toggle selected" data-ask-subject="MATEMATICA">
+              <span class="subject-toggle-head">Matemática</span>
+              <span class="subject-toggle-sub">Álgebra, Funções, Geometria...</span>
+            </button>
+            <button type="button" class="subject-toggle" data-ask-subject="PORTUGUES">
+              <span class="subject-toggle-head">Português</span>
+              <span class="subject-toggle-sub">Gramática, Crase, Redação...</span>
+            </button>
           </div>
         </div>
 
@@ -383,20 +576,23 @@
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="ask-title">Título curto da dúvida</label>
-          <input id="ask-title" class="input" type="text" placeholder="Ex.: Como achar as raízes com Bhaskara?" maxlength="90" required />
+          <label class="form-label" for="ask-title">Título objetivo da dúvida</label>
+          <input id="ask-title" class="input" type="text" placeholder="Ex.: Como achar as raízes usando Bhaskara?" maxlength="90" required />
         </div>
 
         <div class="form-group">
-          <label class="form-label" for="ask-desc">Onde seu estudo travou?</label>
-          <textarea id="ask-desc" class="textarea" placeholder="Conte qual parte do exercício ou explicação você não entendeu..." maxlength="500" required></textarea>
+          <div class="form-label-row">
+            <label class="form-label" for="ask-desc">Onde seu estudo travou?</label>
+            <span id="ask-desc-counter" class="form-hint">0/500</span>
+          </div>
+          <textarea id="ask-desc" class="textarea" placeholder="Copie o trecho do exercício ou explique em qual etapa você ficou com dúvida..." maxlength="500" required></textarea>
         </div>
 
-        <p class="form-hint" style="margin-bottom: 12px;">
-          Ao publicar, <strong>1 moeda</strong> será debitada do seu saldo. Se cancelar antes de alguém aceitar, a moeda volta para você.
+        <p class="form-hint" style="margin-bottom: 14px;">
+          Publicar usa <strong>1 moeda</strong>. Se ninguém tiver aceitado ainda e você cancelar, a moeda é devolvida na hora.
         </p>
 
-        <button type="submit" class="btn btn-primary btn-block">Publicar dúvida (–1 moeda)</button>
+        <button type="submit" class="btn btn-primary btn-block">Publicar no Mural (–1 moeda)</button>
       </form>
     </div>
   </div>
@@ -406,8 +602,9 @@
        ===================================================================== -->
   <div id="modal-rating" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-rating-title">
     <div class="modal-card" style="text-align: center;">
-      <h2 id="modal-rating-title" class="section-title">Sessão Concluída!</h2>
-      <p id="rating-subtitle" class="section-subtitle" style="margin-bottom: 14px;">
+      <span class="auth-hero-pill">Tutoria Finalizada</span>
+      <h2 id="modal-rating-title" class="section-title">Como foi aprender junto?</h2>
+      <p id="rating-subtitle" class="section-subtitle" style="margin-bottom: 16px;">
         Avalie a didática do colega nesta sala de 15 minutos
       </p>
 
@@ -437,12 +634,12 @@
         </div>
 
         <div class="form-group" style="text-align: left;">
-          <label class="form-label" for="rating-comment">Comentário rápido (opcional)</label>
-          <input id="rating-comment" class="input" type="text" placeholder="Ex.: Explicou super bem de aluno pra aluno!" maxlength="240" />
+          <label class="form-label" for="rating-comment">Deixe um elogio ou feedback (opcional)</label>
+          <input id="rating-comment" class="input" type="text" placeholder="Ex.: Explicou super bem, destravou minha lista!" maxlength="240" />
         </div>
 
         <div style="display: flex; gap: 8px;">
-          <button type="button" id="btn-skip-rating" class="btn btn-secondary" style="flex: 1;">Agora não</button>
+          <button type="button" id="btn-skip-rating" class="btn btn-secondary" style="flex: 1;">Depois</button>
           <button type="submit" class="btn btn-primary" style="flex: 2;">Enviar avaliação</button>
         </div>
       </form>

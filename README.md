@@ -94,7 +94,16 @@ Acesse em **http://localhost:3000**.
 
 ---
 
-## 6. Estrutura de Pastas
+## 6. Banco de Dados e Deploy do MVP em Nuvem
+
+Consulte o guia completo em **[DEPLOY.md](DEPLOY.md)** para:
+- Entender como o SQLite (`data/aprendejunto.db` em modo `WAL`) funciona localmente com zero configuração;
+- Onde hospedar o MVP com **HTTPS + WebSocket (`Socket.IO`) + Volume Persistente (`/data`)** para testes reais no celular com o Grupo Beta (**Railway**, **Fly.io em São Paulo** ou **Render** usando os arquivos `Dockerfile` e `render.yaml` já prontos);
+- Como evoluir para **Turso (LibSQL)** ou **PostgreSQL (Supabase / Neon)** após a validação do MVP.
+
+---
+
+## 7. Estrutura de Pastas
 
 ```text
 app-aprende-junto/

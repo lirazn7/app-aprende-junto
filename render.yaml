@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: aprende-junto-mvp
+    runtime: node
+    plan: starter
+    buildCommand: npm ci --omit=dev
+    startCommand: node --no-warnings src/server.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DB_DIR
+        value: /data
+    disk:
+      name: aprendejunto-sqlite-data
+      mountPath: /data
+      sizeGB: 1

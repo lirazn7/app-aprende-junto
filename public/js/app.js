@@ -4,6 +4,7 @@
 
   const STORAGE_STUDENT_KEY = 'aj_student_id';
   const STORAGE_THEME_KEY = 'aj_theme';
+  const ROOM_TOTAL_MS = 15 * 60 * 1000;
 
   const TOPIC_SUGGESTIONS = {
     MATEMATICA: [
@@ -31,19 +32,34 @@
     student: null,
     doubts: [],
     myRooms: [],
+    stats: { openDoubts: 0, activeRooms: 0, completedSessions: 0 },
     currentFilter: 'ALL',
+    searchQuery: '',
     currentView: 'mural',
     activeRoom: null,
     onlineRoomPeers: [],
     serverClockOffsetMs: 0,
     countdownInterval: null,
     typingTimeout: null,
+    completeArmedTimeout: null,
+    completeArmed: false,
+    contextCollapsed: false,
     didacticsStars: 5,
     connectionStars: 5,
     deferredInstallPrompt: null,
   };
 
   const el = (id) => document.getElementById(id);
+
+  function getInitials(name) {
+    const parts = String(name || 'AJ')
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    if (parts.length === 0) return 'AJ';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
 
   function showToast(message) {
     const container = el('toast-container');
@@ -54,6 +70,13 @@
     setTimeout(() => {
       item.remove();
     }, 3600);
+  }
+
+  function copyToClipboard(text, label) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    showToast(`${label} copiado: ${text}`);
   }
 
   function escapeHtml(str) {
@@ -99,7 +122,7 @@
   }
 
   /* ========================================================================
-     TEMA CLARO / ESCURO (VARIÁVEIS CSS OFICIAIS)
+     TEMA CLARO / ESCURO
      ======================================================================== */
   function applyTheme(theme) {
     const chosen = theme === 'dark' ? 'dark' : 'light';
@@ -141,10 +164,16 @@
     }
   });
 
+  socket.on('stats:updated', (stats) => {
+    if (!stats) return;
+    state.stats = stats;
+    renderCommunityStats();
+  });
+
   socket.on('coin:updated', ({ coins }) => {
     if (!state.student) return;
     state.student.coins = coins;
-    updateHeaderStudentUI();
+    updateStudentShellUI();
   });
 
   socket.on('doubt:created', (doubt) => {
@@ -165,7 +194,7 @@
     refreshMyRooms();
     const isAprendiz = room.aprendiz.id === state.student.id;
     if (isAprendiz) {
-      showToast(`Match! ${room.tutor.name} (${room.tutor.id}) aceitou sua dúvida na ${room.id}!`);
+      showToast(`Match! ${room.tutor.name} (${room.tutor.id}) entrou na sala ${room.id}!`);
     }
     openChatRoom(room.id);
   });
@@ -190,7 +219,7 @@
     if (!state.activeRoom || state.activeRoom.id !== roomId) return;
     if (!state.student || studentId === state.student.id) return;
     el('chat-typing').textContent = isTyping
-      ? `${studentName} (${studentId}) está digitando...`
+      ? `${studentName} (${studentId}) está escrevendo...`
       : '';
   });
 
@@ -208,37 +237,61 @@
     refreshStudentProfile();
     refreshMyRooms();
     if (!state.activeRoom || state.activeRoom.id !== room.id || state.currentView !== 'chat') {
-      showToast(`Sala ${room.id} encerrada! Avalie seu colega.`);
+      showToast(`Tutoria na sala ${room.id} finalizada! Avalie seu colega.`);
       openRatingModal(room);
     }
   });
 
   /* ========================================================================
-     NAVEGAÇÃO E ESTADO DO ALUNO
+     SHELL ADAPTATIVO E NAVEGAÇÃO
      ======================================================================== */
-  function updateHeaderStudentUI() {
-    if (!state.student) {
-      el('btn-coins-header').classList.add('hidden');
-      el('bottom-nav').classList.add('hidden');
+  function renderCommunityStats() {
+    el('side-stat-open').textContent = state.stats.openDoubts ?? state.doubts.length;
+    el('side-stat-active').textContent = state.stats.activeRooms ?? 0;
+    el('side-stat-done').textContent = state.stats.completedSessions ?? 0;
+    const openCount = state.stats.openDoubts ?? state.doubts.length;
+    el('mural-live-counter').textContent =
+      openCount === 1 ? '1 dúvida aberta' : `${openCount} dúvidas abertas`;
+  }
+
+  function updateStudentShellUI() {
+    const loggedIn = Boolean(state.student);
+    el('workspace-layout').classList.toggle('logged-in', loggedIn);
+    el('btn-coins-header').classList.toggle('hidden', !loggedIn);
+    el('btn-header-id').classList.toggle('hidden', !loggedIn);
+    el('bottom-nav').classList.toggle('hidden', !loggedIn);
+
+    if (!loggedIn) {
       el('floating-ask-cta').classList.add('hidden');
       el('active-room-banner').classList.add('hidden');
       return;
     }
 
-    el('btn-coins-header').classList.remove('hidden');
     el('header-coin-count').textContent = state.student.coins;
-    el('mural-my-id').textContent = state.student.id;
+    el('header-student-id').textContent = state.student.id;
     el('rooms-my-id').textContent = state.student.id;
-    el('bottom-nav').classList.remove('hidden');
-    updateActiveRoomBanner();
+
+    // Sidebar Desktop
+    el('side-avatar').textContent = getInitials(state.student.name);
+    el('side-name').textContent = state.student.name;
+    el('side-grade').textContent = state.student.grade;
+    el('side-student-id').textContent = state.student.id;
+    el('side-coins').textContent = state.student.coins;
+
+    updateActiveRoomIndicators();
   }
 
-  function updateActiveRoomBanner() {
+  function updateActiveRoomIndicators() {
     const running = state.myRooms.find((r) => r.status === 'ACTIVE');
+    const hasLive = Boolean(running);
+
+    el('mobile-nav-live-dot').classList.toggle('hidden', !hasLive);
+    el('side-live-badge').classList.toggle('hidden', !hasLive);
+
     const showBanner = Boolean(running && state.currentView !== 'chat');
     el('active-room-banner').classList.toggle('hidden', !showBanner);
     if (running) {
-      el('banner-room-label').textContent = `${running.id} em andamento · ${subjectLabel(running.subject)}`;
+      el('banner-room-label').textContent = `${running.id} ao vivo · ${subjectLabel(running.subject)}`;
       el('banner-room-sub').textContent = `Aprendiz ${running.aprendiz.id} ↔ Tutor ${running.tutor.id}`;
       el('active-room-banner').dataset.roomId = running.id;
     }
@@ -257,16 +310,28 @@
 
     el('floating-ask-cta').classList.toggle('hidden', viewName !== 'mural');
 
-    document.querySelectorAll('.nav-item').forEach((btn) => {
+    document.querySelectorAll('[data-nav]').forEach((btn) => {
       const target = btn.dataset.nav;
       btn.classList.toggle('active', target === viewName || (viewName === 'chat' && target === 'rooms'));
     });
 
-    updateActiveRoomBanner();
+    updateActiveRoomIndicators();
 
     if (viewName === 'mural') loadDoubts();
     if (viewName === 'rooms') refreshMyRooms();
     if (viewName === 'profile') loadProfileTab();
+  }
+
+  async function refreshPlatformHealth() {
+    try {
+      const data = await api('/health');
+      if (data.stats) {
+        state.stats = data.stats;
+        renderCommunityStats();
+      }
+    } catch (_) {
+      // silencioso
+    }
   }
 
   async function refreshStudentProfile() {
@@ -274,9 +339,9 @@
     try {
       const { student } = await api(`/students/${encodeURIComponent(state.student.id)}`);
       state.student = student;
-      updateHeaderStudentUI();
+      updateStudentShellUI();
     } catch (_) {
-      // ignora falha temporária
+      // silencioso
     }
   }
 
@@ -284,42 +349,75 @@
     state.student = student;
     localStorage.setItem(STORAGE_STUDENT_KEY, student.id);
     socket.emit('student:identify', { studentId: student.id });
-    updateHeaderStudentUI();
-    await Promise.all([loadDoubts(), refreshMyRooms()]);
+    updateStudentShellUI();
+    await Promise.all([loadDoubts(), refreshMyRooms(), refreshPlatformHealth()]);
     switchView('mural');
   }
 
   /* ========================================================================
-     MURAL DE DÚVIDAS
+     MURAL DE DÚVIDAS COM BUSCA E DESTAQUE DE AFINIDADE
      ======================================================================== */
   async function loadDoubts() {
     try {
       const { doubts } = await api('/doubts');
       state.doubts = doubts;
+      state.stats.openDoubts = doubts.length;
+      renderCommunityStats();
       renderDoubts();
     } catch (err) {
       showToast(err.message);
     }
   }
 
+  function updateFilterCounters() {
+    if (!state.student) return;
+    const allCount = state.doubts.length;
+    const matCount = state.doubts.filter((d) => d.subject === 'MATEMATICA').length;
+    const portCount = state.doubts.filter((d) => d.subject === 'PORTUGUES').length;
+    const recCount = state.doubts.filter(
+      (d) => state.student.teachSubjects.includes(d.subject) && d.studentId !== state.student.id
+    ).length;
+
+    el('count-all').textContent = allCount;
+    el('count-mat').textContent = matCount;
+    el('count-port').textContent = portCount;
+    el('count-rec').textContent = recCount;
+  }
+
   function renderDoubts() {
     const container = el('doubts-list');
     if (!container || !state.student) return;
 
+    updateFilterCounters();
+
     let filtered = state.doubts;
     if (state.currentFilter === 'MATEMATICA' || state.currentFilter === 'PORTUGUES') {
-      filtered = state.doubts.filter((d) => d.subject === state.currentFilter);
+      filtered = filtered.filter((d) => d.subject === state.currentFilter);
     } else if (state.currentFilter === 'RECOMMENDED') {
-      filtered = state.doubts.filter(
+      filtered = filtered.filter(
         (d) => state.student.teachSubjects.includes(d.subject) && d.studentId !== state.student.id
+      );
+    }
+
+    const q = state.searchQuery.trim().toLowerCase();
+    if (q) {
+      filtered = filtered.filter(
+        (d) =>
+          d.title.toLowerCase().includes(q) ||
+          d.topic.toLowerCase().includes(q) ||
+          d.description.toLowerCase().includes(q) ||
+          d.studentName.toLowerCase().includes(q) ||
+          d.studentId.toLowerCase().includes(q)
       );
     }
 
     if (filtered.length === 0) {
       container.innerHTML = `
-        <div class="card" style="text-align: center; padding: 28px 18px;">
-          <strong style="display: block; margin-bottom: 6px;">Nenhuma dúvida aberta neste filtro</strong>
-          <span class="section-subtitle">Publique sua dúvida de Português ou Matemática abaixo ou troque o filtro acima.</span>
+        <div class="empty-state-card">
+          <strong style="font-size: 1.02rem;">Nenhuma dúvida encontrada aqui</strong>
+          <span class="section-subtitle">
+            ${q ? 'Tente buscar por outro termo ou limpe o campo de pesquisa.' : 'Publique uma dúvida de Português ou Matemática ou alterne os filtros acima.'}
+          </span>
         </div>
       `;
       return;
@@ -328,35 +426,48 @@
     container.innerHTML = filtered
       .map((d) => {
         const isMine = d.studentId === state.student.id;
+        const isRecommended =
+          !isMine && state.student.teachSubjects.includes(d.subject);
         const pillClass = d.subject === 'PORTUGUES' ? 'subject-pill portugues' : 'subject-pill';
         const ratingBadge = d.studentRating ? ` · ★ ${d.studentRating}` : '';
+        const initials = getInitials(d.studentName);
+
+        const fitBadge = isRecommended
+          ? `<span class="match-fit-tag">Combina com você</span>`
+          : isMine
+            ? `<span class="waiting-tutor-chip"><span class="pulse-dot"></span>Aguardando colega</span>`
+            : '';
 
         const actionBtn = isMine
           ? `<button type="button" class="btn btn-secondary btn-sm" data-cancel-doubt="${escapeHtml(d.id)}">Cancelar (+1 moeda)</button>`
-          : `<button type="button" class="btn btn-action btn-sm" data-accept-doubt="${escapeHtml(d.id)}">Ajudar</button>`;
+          : `<button type="button" class="btn btn-action btn-sm" data-accept-doubt="${escapeHtml(d.id)}">Ajudar · +1 moeda</button>`;
 
         return `
-          <article class="doubt-card">
-            <div class="doubt-card-top">
-              <div>
-                <h3 class="doubt-title">${escapeHtml(d.title)}</h3>
-                <div class="doubt-meta">
-                  <span class="${pillClass}">${subjectLabel(d.subject)}</span>
-                  <span>· ${escapeHtml(d.topic)}</span>
-                  <span>· ${formatRelativeTime(d.createdAt)}</span>
-                </div>
+          <article class="doubt-card ${isRecommended ? 'recommended-match' : ''}">
+            <div class="doubt-card-badges">
+              <div class="doubt-badges-left">
+                <span class="${pillClass}">${subjectLabel(d.subject)}</span>
+                <span class="id-tag">${escapeHtml(d.topic)}</span>
+                <span class="form-hint">· ${formatRelativeTime(d.createdAt)}</span>
               </div>
-              ${actionBtn}
+              ${fitBadge}
             </div>
 
+            <h3 class="doubt-title">${escapeHtml(d.title)}</h3>
             <p class="doubt-desc">${escapeHtml(d.description)}</p>
 
             <div class="doubt-footer">
-              <div class="doubt-meta">
-                <strong>${escapeHtml(d.studentName)}</strong>
-                <span class="id-tag">${escapeHtml(d.studentId)}</span>
-                <span>${escapeHtml(d.studentGrade)}${ratingBadge}</span>
+              <div class="doubt-author">
+                <span class="avatar avatar-sm">${escapeHtml(initials)}</span>
+                <div class="doubt-author-info">
+                  <div class="doubt-author-name-row">
+                    <strong>${escapeHtml(d.studentName)}</strong>
+                    <span class="id-tag">${escapeHtml(d.studentId)}</span>
+                  </div>
+                  <span class="doubt-author-sub">${escapeHtml(d.studentGrade)}${ratingBadge}</span>
+                </div>
               </div>
+              ${actionBtn}
             </div>
           </article>
         `;
@@ -365,14 +476,14 @@
   }
 
   /* ========================================================================
-     SALAS DE ESTUDO (LISTAGEM + ENTRADA POR ID DA SALA + CHAT AO VIVO 15M)
+     SALAS DE ESTUDO (ABA SALAS + SALA DE CHAT AO VIVO 15 MIN)
      ======================================================================== */
   async function refreshMyRooms() {
     if (!state.student) return;
     try {
       const { rooms } = await api(`/students/${encodeURIComponent(state.student.id)}/rooms`);
       state.myRooms = rooms;
-      updateActiveRoomBanner();
+      updateActiveRoomIndicators();
       renderMyRooms();
     } catch (_) {
       // silencioso
@@ -385,8 +496,9 @@
 
     if (state.myRooms.length === 0) {
       list.innerHTML = `
-        <div class="card" style="text-align: center;">
-          <p class="section-subtitle">Você ainda não entrou em nenhuma sala. Clique em <strong>Ajudar</strong> no Mural ou publique uma dúvida!</p>
+        <div class="empty-state-card">
+          <strong>Sua lista de salas está vazia</strong>
+          <span class="section-subtitle">Aceite ajudar alguém no Mural ou publique sua dúvida para abrir uma sala de 15 minutos!</span>
         </div>
       `;
       return;
@@ -396,8 +508,13 @@
       .map((r) => {
         const isLive = r.status === 'ACTIVE';
         const statusBadge = isLive
-          ? `<span class="subject-pill">Ao vivo · 15 min</span>`
+          ? `<span class="live-pulse-badge"><span class="pulse-dot"></span>Ao vivo · 15 min</span>`
           : `<span class="id-tag">Concluída</span>`;
+
+        const roleBadge =
+          r.myRole === 'TUTOR'
+            ? `<span class="id-tag">Você ensinou (+1 moeda)</span>`
+            : `<span class="id-tag">Você pediu ajuda</span>`;
 
         const rateBtn =
           !isLive && !r.alreadyRated
@@ -410,6 +527,7 @@
               <strong class="id-tag">${escapeHtml(r.id)}</strong>
               ${statusBadge}
               <span class="subject-pill ${r.subject === 'PORTUGUES' ? 'portugues' : ''}">${subjectLabel(r.subject)}</span>
+              ${roleBadge}
             </div>
 
             <h3 class="doubt-title">${escapeHtml(r.title)}</h3>
@@ -423,7 +541,7 @@
               <div class="room-card-actions">
                 ${rateBtn}
                 <button type="button" class="btn ${isLive ? 'btn-primary' : 'btn-secondary'} btn-sm" data-open-room="${escapeHtml(r.id)}">
-                  ${isLive ? 'Abrir Chat' : 'Histórico'}
+                  ${isLive ? 'Abrir Chat' : 'Ver conversa'}
                 </button>
               </div>
             </div>
@@ -455,6 +573,8 @@
       );
       state.activeRoom = data.room;
       state.onlineRoomPeers = data.onlineStudentIds || [];
+      state.contextCollapsed = false;
+      resetCompleteConfirmation();
 
       switchView('chat');
       renderChatRoomState();
@@ -479,25 +599,42 @@
     }
 
     const timerEl = el('chat-timer');
+    const barEl = el('chat-timer-bar');
+
     const tick = () => {
       if (!state.activeRoom) return;
       if (state.activeRoom.status !== 'ACTIVE') {
         timerEl.textContent = 'Encerrada';
         timerEl.classList.remove('urgent');
+        barEl.style.width = '0%';
+        barEl.classList.remove('urgent');
         clearInterval(state.countdownInterval);
         return;
       }
 
       const nowServer = Date.now() + state.serverClockOffsetMs;
-      const remainingSec = Math.max(0, Math.ceil((state.activeRoom.expiresAt - nowServer) / 1000));
+      const remainingMs = Math.max(0, state.activeRoom.expiresAt - nowServer);
+      const remainingSec = Math.ceil(remainingMs / 1000);
       const mm = String(Math.floor(remainingSec / 60)).padStart(2, '0');
       const ss = String(remainingSec % 60).padStart(2, '0');
+      const pct = Math.min(100, Math.max(0, (remainingMs / ROOM_TOTAL_MS) * 100));
+      const isUrgent = remainingSec <= 120;
+
       timerEl.textContent = `${mm}:${ss}`;
-      timerEl.classList.toggle('urgent', remainingSec <= 120);
+      timerEl.classList.toggle('urgent', isUrgent);
+      barEl.style.width = `${pct.toFixed(1)}%`;
+      barEl.classList.toggle('urgent', isUrgent);
     };
 
     tick();
     state.countdownInterval = setInterval(tick, 1000);
+  }
+
+  function resetCompleteConfirmation() {
+    state.completeArmed = false;
+    clearTimeout(state.completeArmedTimeout);
+    const btn = el('btn-complete-room');
+    if (btn) btn.textContent = 'Concluir';
   }
 
   function renderChatRoomState() {
@@ -516,6 +653,10 @@
 
     el('chat-doubt-title').textContent = `${room.topic} — ${room.title}`;
     el('chat-doubt-desc').textContent = room.description;
+    el('chat-doubt-desc').classList.toggle('hidden', state.contextCollapsed);
+    el('label-toggle-context').textContent = state.contextCollapsed
+      ? 'Ver detalhes'
+      : 'Ocultar detalhes';
     el('chat-typing').textContent = '';
 
     const isCompleted = room.status !== 'ACTIVE';
@@ -523,10 +664,9 @@
     el('input-chat-msg').disabled = isCompleted;
     el('btn-send-msg').disabled = isCompleted;
     el('input-chat-msg').placeholder = isCompleted
-      ? 'Sessão de 15 minutos encerrada.'
-      : `Mensagem como ${state.student.id}...`;
+      ? 'Tutoria finalizada.'
+      : `Escreva como ${state.student.name} (${state.student.id})...`;
 
-    // Helpers rápidos da matéria
     const helpers = CHAT_HELPERS[room.subject] || [];
     const helpersWrap = el('chat-quick-helpers');
     helpersWrap.classList.toggle('hidden', isCompleted);
@@ -536,7 +676,6 @@
       )
       .join('');
 
-    // Renderiza histórico de mensagens
     const msgContainer = el('chat-messages');
     msgContainer.innerHTML = '';
     for (const msg of room.messages) {
@@ -572,7 +711,7 @@
   }
 
   /* ========================================================================
-     PERFIL & EXTRATO DE MOEDAS
+     PERFIL DO ESTUDANTE & CARTEIRA DE MOEDAS
      ======================================================================== */
   async function loadProfileTab() {
     if (!state.student) return;
@@ -581,11 +720,12 @@
         `/students/${encodeURIComponent(state.student.id)}/transactions`
       );
       state.student = student;
-      updateHeaderStudentUI();
+      updateStudentShellUI();
 
+      el('prof-avatar').textContent = getInitials(student.name);
       el('prof-name').textContent = student.name;
       el('prof-grade').textContent = student.grade;
-      el('btn-copy-my-id').textContent = `${student.id} (copiar)`;
+      el('btn-copy-my-id').textContent = `${student.id} · copiar`;
       el('prof-coins').textContent = student.coins;
       el('prof-taught').textContent = student.sessionsTaught;
       el('prof-rating').textContent = student.avgRating ? `${student.avgRating} ★` : 'Novo';
@@ -651,9 +791,19 @@
     el('modal-rating').classList.remove('hidden');
   }
 
-  /* ========================================================================
-     HELPERS DE INTERAÇÃO E FORMULÁRIOS
-     ======================================================================== */
+  function openAskModal() {
+    if (!state.student) return;
+    if (state.student.coins < 1) {
+      showToast('Saldo zerado! Ensine um colega no Mural para ganhar +1 moeda.');
+      return;
+    }
+    el('modal-ask').classList.remove('hidden');
+    const selectedSubj =
+      document.querySelector('#ask-subject-grid .selected')?.dataset.askSubject || 'MATEMATICA';
+    renderAskTopicSuggestions(selectedSubj);
+    setTimeout(() => el('ask-topic').focus(), 60);
+  }
+
   function getSelectedSubjects(gridSelector) {
     return [...document.querySelectorAll(`${gridSelector} .subject-toggle.selected`)].map(
       (b) => b.dataset.subject
@@ -675,8 +825,11 @@
       .join('');
   }
 
+  /* ========================================================================
+     EVENTOS E INTERAÇÕES
+     ======================================================================== */
   function bindEvents() {
-    // Alternância Cadastro / Login por ID
+    // Abas Cadastro / Login
     document.querySelectorAll('[data-auth-tab]').forEach((tab) => {
       tab.addEventListener('click', () => {
         const mode = tab.dataset.authTab;
@@ -688,16 +841,15 @@
       });
     });
 
-    // Seleção de matérias nos grids
+    // Seleção de disciplinas
     ['#reg-teach-grid', '#reg-learn-grid', '#prof-teach-grid', '#prof-learn-grid'].forEach((sel) => {
-      const wrap = document.querySelector(sel);
-      wrap.addEventListener('click', (e) => {
+      document.querySelector(sel).addEventListener('click', (e) => {
         const btn = e.target.closest('.subject-toggle');
         if (btn) btn.classList.toggle('selected');
       });
     });
 
-    // Cadastro de novo aluno
+    // Cadastro
     el('form-register').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
@@ -711,35 +863,35 @@
           body: JSON.stringify({ name, grade, teachSubjects, learnSubjects }),
         });
 
-        showToast(`Bem-vindo(a)! Seu ID de Aluno é ${student.id} (+3 moedas bônus).`);
+        showToast(`Conta criada! Seu ID é ${student.id} (+3 moedas de boas-vindas).`);
         await loginWithStudent(student);
       } catch (err) {
         showToast(err.message);
       }
     });
 
-    // Login por ID de Aluno
+    // Login com ID
     el('form-login').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
         const id = el('login-student-id').value.trim().toUpperCase();
         const { student } = await api(`/students/${encodeURIComponent(id)}`);
-        showToast(`Conectado como ${student.name} (${student.id}).`);
+        showToast(`Bem-vindo(a) de volta, ${student.name} (${student.id})!`);
         await loginWithStudent(student);
       } catch (err) {
         showToast(err.message);
       }
     });
 
-    // Botões rápidos de contas demo
+    // Contas de demonstração
     document.querySelectorAll('[data-demo-id]').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', () => {
         el('login-student-id').value = btn.dataset.demoId;
         el('form-login').requestSubmit();
       });
     });
 
-    // Navegação inferior + topo
+    // Navegação (Mobile Bottom + Desktop Sidebar)
     document.querySelectorAll('[data-nav]').forEach((btn) => {
       btn.addEventListener('click', () => switchView(btn.dataset.nav));
     });
@@ -753,12 +905,25 @@
       if (state.student) switchView('profile');
     });
 
+    el('btn-header-id').addEventListener('click', () => {
+      if (state.student) copyToClipboard(state.student.id, 'ID de Aluno');
+    });
+
+    el('side-student-id').addEventListener('click', () => {
+      if (state.student) copyToClipboard(state.student.id, 'ID de Aluno');
+    });
+
     el('btn-return-room').addEventListener('click', () => {
       const roomId = el('active-room-banner').dataset.roomId;
       if (roomId) openChatRoom(roomId);
     });
 
-    // Filtros do Mural
+    // Busca em tempo real e Filtros do Mural
+    el('input-search-doubts').addEventListener('input', (e) => {
+      state.searchQuery = e.target.value || '';
+      renderDoubts();
+    });
+
     el('mural-filters').addEventListener('click', (e) => {
       const chip = e.target.closest('[data-filter]');
       if (!chip) return;
@@ -769,7 +934,7 @@
       renderDoubts();
     });
 
-    // Ações nos cards do Mural (Ajudar / Cancelar)
+    // Cards do Mural: Ajudar / Cancelar
     el('doubts-list').addEventListener('click', async (e) => {
       const acceptBtn = e.target.closest('[data-accept-doubt]');
       if (acceptBtn) {
@@ -780,7 +945,7 @@
             method: 'POST',
             body: JSON.stringify({ tutorId: state.student.id }),
           });
-          showToast(`Sala ${room.id} criada! Você está conectado com ${room.aprendiz.id}.`);
+          showToast(`Sala ${room.id} iniciada! Conectado com ${room.aprendiz.name}.`);
           await openChatRoom(room.id);
         } catch (err) {
           showToast(err.message);
@@ -798,27 +963,24 @@
             body: JSON.stringify({ studentId: state.student.id }),
           });
           state.student = res.student;
-          updateHeaderStudentUI();
-          showToast('Dúvida cancelada e +1 moeda estornada ao seu saldo.');
+          updateStudentShellUI();
+          showToast('Dúvida cancelada e +1 moeda devolvida à sua carteira.');
         } catch (err) {
           showToast(err.message);
         }
       }
     });
 
-    // Modal Pedir Ajuda (-1 moeda)
-    el('btn-open-ask-modal').addEventListener('click', () => {
-      if (state.student.coins < 1) {
-        showToast('Você está com 0 moedas! Ajude um colega no Mural para ganhar +1 moeda.');
-        return;
-      }
-      el('modal-ask').classList.remove('hidden');
-      const selectedSubj = document.querySelector('#ask-subject-grid .selected')?.dataset.askSubject || 'MATEMATICA';
-      renderAskTopicSuggestions(selectedSubj);
-    });
+    // Modal Pedir Ajuda (Botão Mobile + Botão Sidebar Desktop)
+    el('btn-open-ask-modal').addEventListener('click', openAskModal);
+    el('btn-sidebar-ask').addEventListener('click', openAskModal);
 
     el('btn-close-ask-modal').addEventListener('click', () => {
       el('modal-ask').classList.add('hidden');
+    });
+
+    el('ask-desc').addEventListener('input', (e) => {
+      el('ask-desc-counter').textContent = `${e.target.value.length}/500`;
     });
 
     el('ask-subject-grid').addEventListener('click', (e) => {
@@ -838,7 +1000,8 @@
     el('form-ask-doubt').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        const subject = document.querySelector('#ask-subject-grid .selected')?.dataset.askSubject || 'MATEMATICA';
+        const subject =
+          document.querySelector('#ask-subject-grid .selected')?.dataset.askSubject || 'MATEMATICA';
         const topic = el('ask-topic').value;
         const title = el('ask-title').value;
         const description = el('ask-desc').value;
@@ -855,16 +1018,33 @@
         });
 
         state.student = res.student;
-        updateHeaderStudentUI();
+        updateStudentShellUI();
         el('form-ask-doubt').reset();
+        el('ask-desc-counter').textContent = '0/500';
         el('modal-ask').classList.add('hidden');
-        showToast('Dúvida publicada no Mural (-1 moeda)! Aguarde um colega aceitar.');
+        showToast('Dúvida publicada (-1 moeda)! Aguarde um colega aceitar.');
       } catch (err) {
         showToast(err.message);
       }
     });
 
-    // Entrar por ID da Sala (SALA-XXXX)
+    // Fechar modais ao clicar no fundo escuro ou pressionar ESC
+    ['modal-ask', 'modal-rating'].forEach((modalId) => {
+      el(modalId).addEventListener('click', (e) => {
+        if (e.target === el(modalId)) {
+          el(modalId).classList.add('hidden');
+        }
+      });
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        el('modal-ask').classList.add('hidden');
+        el('modal-rating').classList.add('hidden');
+      }
+    });
+
+    // Entrar por ID da Sala
     el('form-join-by-id').addEventListener('submit', async (e) => {
       e.preventDefault();
       const roomCode = el('input-room-code').value.trim().toUpperCase();
@@ -887,7 +1067,7 @@
       }
     });
 
-    // Controles dentro da Sala de Chat ao Vivo
+    // Sala de 15 Minutos — Controles
     el('btn-leave-room-view').addEventListener('click', () => {
       if (state.activeRoom) {
         socket.emit('room:leave', { roomId: state.activeRoom.id });
@@ -896,9 +1076,17 @@
     });
 
     el('chat-room-id-badge').addEventListener('click', () => {
-      if (!state.activeRoom) return;
-      navigator.clipboard?.writeText(state.activeRoom.id);
-      showToast(`ID da Sala copiado: ${state.activeRoom.id}`);
+      if (state.activeRoom) {
+        copyToClipboard(state.activeRoom.id, 'ID da Sala');
+      }
+    });
+
+    el('btn-toggle-context').addEventListener('click', () => {
+      state.contextCollapsed = !state.contextCollapsed;
+      el('chat-doubt-desc').classList.toggle('hidden', state.contextCollapsed);
+      el('label-toggle-context').textContent = state.contextCollapsed
+        ? 'Ver detalhes'
+        : 'Ocultar detalhes';
     });
 
     el('chat-quick-helpers').addEventListener('click', (e) => {
@@ -949,15 +1137,23 @@
         'room:message',
         { roomId: state.activeRoom.id, studentId: state.student.id, content },
         (ack) => {
-          if (ack && ack.error) {
-            showToast(ack.error);
-          }
+          if (ack && ack.error) showToast(ack.error);
         }
       );
     });
 
+    // Confirmação em 2 toques para evitar encerrar a sala por acidente no celular
     el('btn-complete-room').addEventListener('click', async () => {
       if (!state.activeRoom || !state.student) return;
+
+      if (!state.completeArmed) {
+        state.completeArmed = true;
+        el('btn-complete-room').textContent = 'Confirmar?';
+        state.completeArmedTimeout = setTimeout(resetCompleteConfirmation, 3500);
+        return;
+      }
+
+      resetCompleteConfirmation();
       try {
         const { room } = await api(`/rooms/${encodeURIComponent(state.activeRoom.id)}/complete`, {
           method: 'POST',
@@ -972,7 +1168,7 @@
       }
     });
 
-    // Avaliação 1-5 estrelas
+    // Avaliação 1 a 5 estrelas
     setupStarsPicker('stars-didactics', (v) => {
       state.didacticsStars = v;
     });
@@ -998,18 +1194,16 @@
           }),
         });
         el('modal-rating').classList.add('hidden');
-        showToast('Obrigado pela avaliação! Isso fortalece a comunidade.');
+        showToast('Avaliação registrada! Obrigado por fortalecer a comunidade.');
         refreshMyRooms();
       } catch (err) {
         showToast(err.message);
       }
     });
 
-    // Perfil e troca de aluno
+    // Perfil
     el('btn-copy-my-id').addEventListener('click', () => {
-      if (!state.student) return;
-      navigator.clipboard?.writeText(state.student.id);
-      showToast(`Seu ID de Aluno foi copiado: ${state.student.id}`);
+      if (state.student) copyToClipboard(state.student.id, 'Seu ID de Aluno');
     });
 
     el('btn-save-profile').addEventListener('click', async () => {
@@ -1021,7 +1215,8 @@
           body: JSON.stringify({ teachSubjects, learnSubjects }),
         });
         state.student = student;
-        showToast('Matérias atualizadas com sucesso!');
+        updateStudentShellUI();
+        showToast('Preferências de matérias salvas!');
       } catch (err) {
         showToast(err.message);
       }
@@ -1031,7 +1226,7 @@
       localStorage.removeItem(STORAGE_STUDENT_KEY);
       state.student = null;
       state.activeRoom = null;
-      updateHeaderStudentUI();
+      updateStudentShellUI();
       el('view-auth').classList.remove('hidden');
       el('view-mural').classList.add('hidden');
       el('view-rooms').classList.add('hidden');
@@ -1039,7 +1234,7 @@
       el('view-profile').classList.add('hidden');
     });
 
-    // Conectividade de rede (PWA mobile)
+    // Rede offline / online
     const syncNetworkBanner = () => {
       el('offline-banner').classList.toggle('hidden', navigator.onLine);
     };
@@ -1047,7 +1242,7 @@
     window.addEventListener('offline', syncNetworkBanner);
     syncNetworkBanner();
 
-    // Prompt nativo de instalação PWA
+    // Instalação PWA
     window.addEventListener('beforeinstallprompt', (e) => {
       e.preventDefault();
       state.deferredInstallPrompt = e;
@@ -1081,7 +1276,7 @@
         localStorage.removeItem(STORAGE_STUDENT_KEY);
       }
     }
-    updateHeaderStudentUI();
+    updateStudentShellUI();
   }
 
   bootstrap();
