@@ -36,8 +36,14 @@
       </a>
 
       <div class="topbar-actions">
-        <button id="btn-install-pwa" class="btn btn-secondary btn-sm hidden" type="button" title="Instalar aplicativo">
-          Instalar App
+        <button id="btn-install-pwa" class="btn btn-secondary btn-sm btn-install hidden" type="button" title="Instalar aplicativo">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span class="install-text-desktop">Instalar App</span>
+          <span class="install-text-mobile">App</span>
         </button>
 
         <button id="btn-header-id" class="header-id-chip hidden" type="button" title="Clique para copiar seu ID de Aluno">
@@ -407,10 +413,10 @@
             <!-- Enunciado retrátil para liberar área útil no celular -->
             <div class="chat-doubt-context">
               <div id="btn-toggle-context" class="context-toggle-row">
-                <strong id="chat-doubt-title" style="min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">Título da dúvida</strong>
+                <strong id="chat-doubt-title" class="context-doubt-title">Título da dúvida</strong>
                 <button type="button" id="label-toggle-context" class="context-toggle-btn">Ocultar detalhes</button>
               </div>
-              <div id="chat-doubt-desc" style="color: var(--aj-muted); margin-top: 4px;"></div>
+              <div id="chat-doubt-desc" style="color: var(--aj-muted); margin-top: 4px; overflow-wrap: anywhere;"></div>
             </div>
 
             <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>

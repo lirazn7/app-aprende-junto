@@ -61,17 +61,20 @@
 
 html {
   scroll-behavior: smooth;
+  width: 100%;
+  overflow-x: clip;
 }
 
 body {
   margin: 0;
   padding: 0;
+  width: 100%;
   min-height: 100dvh;
+  overflow-x: clip;
   background-color: var(--aj-bg);
   background-image:
     radial-gradient(circle at 12% 0%, var(--aj-glow-sky) 0%, transparent 38%),
     radial-gradient(circle at 88% 4%, var(--aj-glow-primary) 0%, transparent 40%);
-  background-attachment: fixed;
   color: var(--aj-text);
   font-family: var(--aj-font);
   font-size: 16px;
@@ -118,7 +121,8 @@ select {
    Estrutura Global Adaptativa (Mobile-First + Desktop Dashboard >= 900px)
    ========================================================================== */
 .app-shell {
-  max-width: 1080px;
+  width: 100%;
+  max-width: 640px;
   min-height: 100dvh;
   margin: 0 auto;
   padding: 12px 14px 104px;
@@ -127,18 +131,21 @@ select {
   gap: 14px;
 }
 
-/* Topbar com Glassmorphism */
+/* Topbar com Glassmorphism e proteção total contra overflow em telas pequenas */
 .topbar {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   background: var(--aj-surface-glass);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--aj-border);
   border-radius: var(--aj-radius);
-  padding: 10px 16px;
+  padding: 10px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   box-shadow: var(--aj-shadow-sm);
   position: sticky;
   top: 10px;
@@ -148,14 +155,17 @@ select {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
   text-decoration: none;
   color: var(--aj-text);
 }
 
 .brand-logo {
-  width: 38px;
-  height: 35px;
+  width: 36px;
+  height: 33px;
   flex-shrink: 0;
   transition: transform 0.2s ease;
 }
@@ -167,26 +177,49 @@ select {
 .brand-text-wrap {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .brand-name {
   font-weight: 800;
-  font-size: 1.14rem;
+  font-size: 1.12rem;
   letter-spacing: -0.015em;
-  line-height: 1.1;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .brand-tag {
   font-size: 0.7rem;
   font-weight: 700;
   color: var(--aj-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   display: none;
 }
 
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.btn-install {
+  padding: 6px 11px;
+  font-size: 0.8rem;
+  gap: 5px;
+}
+
+.install-text-desktop {
+  display: none;
+}
+
+.install-text-mobile {
+  display: inline;
 }
 
 .header-id-chip {
@@ -200,6 +233,7 @@ select {
   border-radius: 999px;
   font-size: 0.78rem;
   font-weight: 800;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color 0.15s ease;
 }
@@ -211,14 +245,16 @@ select {
 .coin-badge {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   background: var(--aj-surface-alt);
   border: 1px solid var(--aj-border);
   color: var(--aj-text);
-  padding: 5px 13px 5px 7px;
+  padding: 5px 12px 5px 7px;
   border-radius: 999px;
   font-weight: 800;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: transform 0.15s ease, border-color 0.15s ease;
 }
@@ -239,12 +275,13 @@ select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   box-shadow: 0 2px 6px rgba(255, 197, 61, 0.4);
 }
 
 .icon-btn {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 999px;
   border: 1px solid var(--aj-border);
   background: var(--aj-surface-alt);
@@ -265,13 +302,14 @@ select {
   transform: scale(0.94);
 }
 
-/* Workspace Grid (Sidebar Desktop + Área Principal) */
+/* Workspace Grid (minmax(0, 1fr) impede vazamento horizontal de filhos no CSS Grid) */
 .workspace-layout {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
   align-items: start;
   width: 100%;
+  min-width: 0;
 }
 
 .desktop-sidebar {
@@ -279,13 +317,13 @@ select {
   flex-direction: column;
   gap: 14px;
   position: sticky;
-  top: 80px;
+  top: 82px;
+  min-width: 0;
 }
 
 .workspace-main {
   width: 100%;
-  max-width: 640px;
-  margin: 0 auto;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1162,6 +1200,7 @@ select {
   background: var(--aj-bg);
   border-bottom: 1px solid var(--aj-border);
   font-size: 0.83rem;
+  min-width: 0;
 }
 
 .context-toggle-row {
@@ -1169,7 +1208,16 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   cursor: pointer;
+}
+
+.context-doubt-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .context-toggle-btn {
@@ -1178,6 +1226,8 @@ select {
   color: var(--aj-primary);
   font-size: 0.75rem;
   font-weight: 800;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   padding: 2px 6px;
 }
@@ -1572,15 +1622,54 @@ select {
 }
 
 /* ==========================================================================
-   Breakpoints: Desktop Dashboard (>= 900px) & Mobile Estreito (<= 460px)
+   Breakpoints Completos: Tablet (>= 560px), Desktop (>= 900px) & Celulares
    ========================================================================== */
+@media (min-width: 560px) {
+  .install-text-desktop {
+    display: inline;
+  }
+
+  .install-text-mobile {
+    display: none;
+  }
+
+  .btn-install {
+    padding: 7px 14px;
+    font-size: 0.84rem;
+  }
+}
+
 @media (min-width: 900px) {
+  body {
+    background-attachment: fixed;
+  }
+
   .app-shell {
-    padding: 18px 24px 40px;
+    max-width: 1120px;
+    padding: 18px 28px 44px;
+    gap: 18px;
+  }
+
+  .topbar {
+    padding: 12px 20px;
+    gap: 14px;
+  }
+
+  .brand-logo {
+    width: 40px;
+    height: 37px;
+  }
+
+  .brand-name {
+    font-size: 1.2rem;
   }
 
   .brand-tag {
     display: block;
+  }
+
+  .topbar-actions {
+    gap: 10px;
   }
 
   .header-id-chip:not(.hidden) {
@@ -1588,16 +1677,17 @@ select {
   }
 
   .workspace-layout.logged-in {
-    grid-template-columns: 270px 1fr;
+    grid-template-columns: 276px minmax(0, 1fr);
+    gap: 22px;
   }
 
   .workspace-layout.logged-in .desktop-sidebar {
     display: flex;
   }
 
-  .workspace-main {
-    max-width: 100%;
-    margin: 0;
+  .chat-room-view {
+    height: calc(100dvh - 118px);
+    max-height: 820px;
   }
 
   .bottom-nav,
@@ -1606,18 +1696,59 @@ select {
   }
 }
 
-@media (max-width: 460px) {
+@media (max-width: 480px) {
+  .app-shell {
+    padding: 10px 10px 102px;
+    gap: 12px;
+  }
+
   .topbar {
-    padding: 8px 11px;
+    top: 8px;
+    padding: 8px 10px;
     gap: 6px;
+    border-radius: 14px;
+  }
+
+  .brand {
+    gap: 7px;
+  }
+
+  .brand-logo {
+    width: 32px;
+    height: 30px;
   }
 
   .brand-name {
-    font-size: 1rem;
+    font-size: 0.98rem;
   }
 
   .topbar-actions {
-    gap: 6px;
+    gap: 5px;
+  }
+
+  .coin-badge {
+    padding: 4px 10px 4px 6px;
+    font-size: 0.84rem;
+    gap: 5px;
+  }
+
+  .coin-dot {
+    width: 18px;
+    height: 18px;
+    font-size: 0.7rem;
+  }
+
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .card {
+    padding: 15px;
+  }
+
+  .doubt-card {
+    padding: 14px;
   }
 
   .how-it-works-strip {
@@ -1641,6 +1772,10 @@ select {
     grid-template-columns: 1fr;
   }
 
+  .doubt-footer .btn {
+    width: 100%;
+  }
+
   .room-card-footer {
     flex-direction: column;
     align-items: stretch;
@@ -1659,15 +1794,48 @@ select {
 
   .room-card-actions .btn {
     flex: 1 1 0;
+    width: auto;
+  }
+
+  .chat-room-view {
+    height: calc(100dvh - 148px);
+    min-height: 380px;
+  }
+
+  .chat-header {
+    padding: 10px 11px 8px;
+  }
+
+  .timer-pill {
+    padding: 4px 10px;
+    font-size: 0.82rem;
   }
 }
 
-@media (max-width: 350px) {
+@media (max-width: 360px) {
+  .install-text-mobile {
+    display: none;
+  }
+
+  .btn-install {
+    padding: 7px;
+    width: 34px;
+    height: 34px;
+  }
+
   .join-room-form {
     flex-direction: column;
   }
 
   .brand-name {
-    font-size: 0.92rem;
+    font-size: 0.9rem;
+  }
+
+  .stats-grid {
+    gap: 6px;
+  }
+
+  .stat-value {
+    font-size: 1.05rem;
   }
 }
