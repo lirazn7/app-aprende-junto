@@ -46,8 +46,8 @@
           <span class="install-text-mobile">App</span>
         </button>
 
-        <button id="btn-header-id" class="header-id-chip hidden" type="button" title="Clique para copiar seu ID de Aluno">
-          <span id="header-student-id">ALU-0000</span>
+        <button id="btn-header-id" class="header-id-chip hidden" type="button" title="Clique para copiar seu @usuário">
+          <span id="header-student-id">@estudante</span>
         </button>
 
         <button id="btn-coins-header" class="coin-badge hidden" type="button" title="Abrir carteira e extrato de moedas">
@@ -88,7 +88,7 @@
           </div>
 
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 8px; border-top: 1px solid var(--aj-border);">
-            <span id="side-student-id" class="id-tag" style="cursor: pointer;" title="Copiar meu ID">ALU-0000</span>
+            <span id="side-student-id" class="handle-pill" style="cursor: pointer;" title="Copiar meu @usuário">@estudante</span>
             <span style="font-size: 0.84rem; font-weight: 800;"><span id="side-coins">3</span> moedas</span>
           </div>
 
@@ -160,7 +160,7 @@
       <div class="workspace-main">
         <!-- Aviso de modo offline -->
         <div id="offline-banner" class="status-banner hidden">
-          <span>Sem conexão com a internet. Assim que o sinal voltar, o mural sincronizará automaticamente.</span>
+          <span>Sem conexão com a internet. Assim que o sinal voltar, suas conversas e o mural sincronizarão automaticamente.</span>
         </div>
 
         <!-- Banner de Sala de 15m em andamento -->
@@ -173,7 +173,7 @@
         </div>
 
         <!-- ===============================================================
-             TELA 1: ONBOARDING, CADASTRO E LOGIN POR ID
+             TELA 1: AUTENTICAÇÃO ESTRUTURADA (E-MAIL + @USUÁRIO + SENHA)
              =============================================================== -->
         <main id="view-auth" class="auth-wrap">
           <div class="card">
@@ -191,7 +191,7 @@
             <div class="how-it-works-strip">
               <div class="step-mini-card">
                 <div class="step-mini-num">1</div>
-                <div class="step-mini-text">Ganhe 3 moedas de boas-vindas</div>
+                <div class="step-mini-text">Crie seu @ e ganhe 3 moedas</div>
               </div>
               <div class="step-mini-card">
                 <div class="step-mini-num">2</div>
@@ -204,15 +204,40 @@
             </div>
 
             <div class="segmented-tabs" role="tablist">
-              <button class="segmented-tab active" data-auth-tab="register" type="button">Criar Perfil (+3 moedas)</button>
-              <button class="segmented-tab" data-auth-tab="login" type="button">Já tenho ID</button>
+              <button class="segmented-tab active" data-auth-tab="register" type="button">Criar Conta (+3 moedas)</button>
+              <button class="segmented-tab" data-auth-tab="login" type="button">Entrar</button>
             </div>
 
-            <!-- Cadastro -->
+            <!-- Cadastro com E-mail, @usuário único e Senha -->
             <form id="form-register">
               <div class="form-group">
-                <label class="form-label" for="reg-name">Como quer ser chamado(a)?</label>
-                <input id="reg-name" class="input" type="text" placeholder="Ex.: Lucas Silva" maxlength="60" required />
+                <label class="form-label" for="reg-name">Nome completo ou apelido</label>
+                <input id="reg-name" class="input" type="text" placeholder="Ex.: Lucas Silva" maxlength="60" autocomplete="name" required />
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="reg-username">Escolha seu @usuário único</label>
+                <div class="username-input-wrap">
+                  <span class="username-prefix" aria-hidden="true">@</span>
+                  <input id="reg-username" class="input" type="text" placeholder="lucas.silva" maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false" required />
+                </div>
+                <div id="reg-username-status" class="field-status">
+                  Use letras sem acento, números, ponto (.) ou underline (_).
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="reg-email">Seu e-mail</label>
+                <input id="reg-email" class="input" type="email" placeholder="lucas@email.com" maxlength="120" autocomplete="email" required />
+                <span class="form-hint">Seu e-mail fica privado e serve para acessar sua conta em qualquer dispositivo.</span>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="reg-password">Crie uma senha</label>
+                <div class="password-input-wrap">
+                  <input id="reg-password" class="input" type="password" placeholder="Mínimo de 6 caracteres" minlength="6" maxlength="128" autocomplete="new-password" required />
+                  <button type="button" class="password-toggle-btn" data-toggle-pwd="reg-password" aria-label="Mostrar ou ocultar senha">Mostrar</button>
+                </div>
               </div>
 
               <div class="form-group">
@@ -254,20 +279,78 @@
                 </div>
               </div>
 
-              <button type="submit" class="btn btn-primary btn-block">
-                Começar agora (+3 moedas grátis)
+              <button id="btn-submit-register" type="submit" class="btn btn-primary btn-block">
+                Criar conta (+3 moedas grátis)
               </button>
             </form>
 
-            <!-- Acesso por ID -->
+            <!-- Login com E-mail ou @usuário + Senha -->
             <form id="form-login" class="hidden">
               <div class="form-group">
-                <label class="form-label" for="login-student-id">Seu ID de Aluno</label>
-                <input id="login-student-id" class="input" type="text" placeholder="Ex.: ALU-4821" maxlength="16" style="text-transform: uppercase; font-weight: 700;" required />
-                <span class="form-hint">Digite o código gerado no seu cadastro para recuperar moedas, histórico e salas ativas.</span>
+                <label class="form-label" for="login-identifier">E-mail ou @usuário</label>
+                <input id="login-identifier" class="input" type="text" placeholder="Ex.: lucas@email.com ou @lucas.silva" maxlength="120" autocomplete="username" autocapitalize="none" required />
+                <span class="form-hint">Você pode entrar com seu e-mail, seu @usuário ou seu código ALU antigo.</span>
               </div>
 
-              <button type="submit" class="btn btn-primary btn-block">Entrar na plataforma</button>
+              <div class="form-group">
+                <label class="form-label" for="login-password">Senha</label>
+                <div class="password-input-wrap">
+                  <input id="login-password" class="input" type="password" placeholder="Digite sua senha" maxlength="128" autocomplete="current-password" required />
+                  <button type="button" class="password-toggle-btn" data-toggle-pwd="login-password" aria-label="Mostrar ou ocultar senha">Mostrar</button>
+                </div>
+              </div>
+
+              <button id="btn-submit-login" type="submit" class="btn btn-primary btn-block">Entrar na plataforma</button>
+
+              <div class="auth-divider-footer">
+                <button id="btn-show-claim-legacy" type="button" class="auth-secondary-link">
+                  Tinha uma conta antiga só com código ALU-XXXX? Vincular e-mail e @
+                </button>
+              </div>
+            </form>
+
+            <!-- Ativação de Conta Antiga (ALU-XXXX -> E-mail + @usuário + Senha) -->
+            <form id="form-claim-legacy" class="hidden">
+              <div class="legacy-callout">
+                <strong style="display: block; margin-bottom: 3px;">Ative sua conta antiga com segurança</strong>
+                <span id="claim-legacy-desc" style="font-size: 0.82rem; color: var(--aj-muted);">
+                  Vincule seu e-mail, escolha seu @usuário e crie uma senha mantendo todas as suas moedas, salas e conversas!
+                </span>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="claim-student-id">Seu código ALU antigo</label>
+                <input id="claim-student-id" class="input" type="text" placeholder="Ex.: ALU-4821" maxlength="16" style="text-transform: uppercase; font-weight: 700;" required />
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="claim-username">Escolha seu @usuário</label>
+                <div class="username-input-wrap">
+                  <span class="username-prefix" aria-hidden="true">@</span>
+                  <input id="claim-username" class="input" type="text" placeholder="seu.usuario" maxlength="24" autocapitalize="none" spellcheck="false" required />
+                </div>
+                <div id="claim-username-status" class="field-status">
+                  Este será seu identificador público na plataforma.
+                </div>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="claim-email">Seu e-mail</label>
+                <input id="claim-email" class="input" type="email" placeholder="seuemail@exemplo.com" maxlength="120" autocomplete="email" required />
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="claim-password">Crie uma senha</label>
+                <div class="password-input-wrap">
+                  <input id="claim-password" class="input" type="password" placeholder="Mínimo de 6 caracteres" minlength="6" maxlength="128" autocomplete="new-password" required />
+                  <button type="button" class="password-toggle-btn" data-toggle-pwd="claim-password" aria-label="Mostrar ou ocultar senha">Mostrar</button>
+                </div>
+              </div>
+
+              <div style="display: flex; gap: 8px;">
+                <button id="btn-back-to-login" type="button" class="btn btn-secondary" style="flex: 1;">Voltar</button>
+                <button id="btn-submit-claim" type="submit" class="btn btn-primary" style="flex: 2;">Vincular e entrar</button>
+              </div>
             </form>
           </div>
         </main>
@@ -293,7 +376,7 @@
                 <circle cx="11" cy="11" r="8"></circle>
                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
               </svg>
-              <input id="input-search-doubts" class="input" type="search" placeholder="Buscar por assunto, palavra-chave ou ID (ex: Bhaskara, Crase)..." autocomplete="off" />
+              <input id="input-search-doubts" class="input" type="search" placeholder="Buscar por assunto, @usuário ou palavra-chave (ex: Bhaskara, @lucas)..." autocomplete="off" />
             </div>
 
             <div class="filter-bar" id="mural-filters">
@@ -324,7 +407,7 @@
               <div>
                 <h1 class="section-title">Rede de Estudos</h1>
                 <p class="section-subtitle">
-                  Pesquise alunos e tutores, <strong>salve parceiros de estudo</strong> e converse sobre Português e Matemática
+                  Pesquise colegas pelo <strong>@usuário</strong> ou nome, salve parceiros e converse em tempo real
                 </p>
               </div>
               <span class="live-pulse-badge">
@@ -338,7 +421,7 @@
                 <circle cx="11" cy="11" r="8"></circle>
                 <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
               </svg>
-              <input id="input-search-students" class="input" type="search" placeholder="Pesquisar por nome, código ALU-XXXX ou série..." autocomplete="off" />
+              <input id="input-search-students" class="input" type="search" placeholder="Pesquisar por @usuário, nome, série ou código..." autocomplete="off" />
             </div>
 
             <div class="filter-bar" id="network-filters">
@@ -372,7 +455,7 @@
               <div>
                 <h1 class="section-title">Conversas de Estudo</h1>
                 <p class="section-subtitle">
-                  Registro de colegas e tutores com quem você conversou para combinar estudos e tirar dúvidas
+                  Registro em tempo real de colegas e tutores com quem você conversa para combinar estudos
                 </p>
               </div>
               <button id="btn-chats-find-people" type="button" class="btn btn-secondary btn-sm">
@@ -406,7 +489,7 @@
                   <div style="min-width: 0; flex: 1;">
                     <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                       <strong id="dm-peer-name" style="font-size: 0.96rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">Colega</strong>
-                      <span id="dm-peer-id" class="id-tag" style="cursor: pointer;" title="Copiar ID do colega">ALU-0000</span>
+                      <span id="dm-peer-id" class="handle-pill" style="cursor: pointer;" title="Copiar @usuário do colega">@colega</span>
                       <span id="dm-peer-dot" class="presence-dot" title="Presença online"></span>
                     </div>
                     <div id="dm-peer-meta" style="font-size: 0.75rem; color: var(--aj-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
@@ -415,25 +498,36 @@
                   </div>
                 </div>
 
-                <button id="btn-dm-toggle-save" class="btn btn-secondary btn-sm" type="button">
-                  Salvar
-                </button>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                  <span id="dm-conn-status" class="conn-pill connected" title="Status da sincronização em tempo real">
+                    <span class="conn-dot" aria-hidden="true"></span>
+                    <span class="conn-label">Ao vivo</span>
+                  </span>
+                  <button id="btn-dm-toggle-save" class="btn btn-secondary btn-sm" type="button">
+                    Salvar
+                  </button>
+                </div>
               </div>
             </div>
 
             <div class="dm-edu-notice">
               <span>
-                <strong id="dm-thread-code">CHAT-0000</strong> · Chat direto de acompanhamento de estudos (sem moedas). Para tutorias valendo <strong>+1 moeda</strong>, use o Mural de 15 min.
+                <strong id="dm-thread-code">CHAT-0000</strong> · Chat direto de estudos (sem moedas). Para tutorias valendo <strong>+1 moeda</strong>, use o Mural de 15 min.
               </span>
             </div>
 
-            <div id="dm-messages" class="chat-messages" role="log" aria-live="polite"></div>
+            <div class="chat-messages-wrap">
+              <div id="dm-messages" class="chat-messages" role="log" aria-live="polite"></div>
+              <button id="btn-dm-scroll-bottom" class="scroll-bottom-btn hidden" type="button">
+                Novas mensagens ↓
+              </button>
+            </div>
             <div id="dm-typing" class="typing-indicator"></div>
 
             <div id="dm-quick-helpers" class="quick-helpers"></div>
 
             <form id="form-dm-send" class="chat-composer">
-              <input id="input-dm-msg" class="input" type="text" placeholder="Escreva para combinar estudos ou tirar uma dúvida..." maxlength="1000" autocomplete="off" />
+              <input id="input-dm-msg" class="input" type="text" placeholder="Escreva sua mensagem..." maxlength="1000" autocomplete="off" />
               <button id="btn-dm-send" type="submit" class="btn btn-primary">Enviar</button>
             </form>
           </div>
@@ -446,7 +540,7 @@
           <div class="card" style="margin-bottom: 14px;">
             <h2 class="section-title" style="font-size: 1.12rem;">Entrar direto pelo ID da Sala</h2>
             <p class="section-subtitle" style="margin-bottom: 12px;">
-              Conecte-se informando o código da sala (<strong>SALA-XXXX</strong>) vinculada ao seu ID (<span id="rooms-my-id" class="id-tag">ALU-0000</span>).
+              Conecte-se informando o código da sala (<strong>SALA-XXXX</strong>) vinculada ao seu perfil (<span id="rooms-my-id" class="handle-pill">@estudante</span>).
             </p>
             <form id="form-join-by-id" class="join-room-form">
               <input id="input-room-code" class="input" type="text" placeholder="Ex.: SALA-1234" maxlength="16" required />
@@ -475,6 +569,10 @@
                   </button>
                   <strong id="chat-room-id-badge" class="id-tag" style="cursor: pointer;" title="Clique para copiar o ID da Sala">SALA-0000</strong>
                   <span id="chat-room-subject" class="subject-pill">Matemática</span>
+                  <span id="room-conn-status" class="conn-pill connected" title="Status da sincronização em tempo real">
+                    <span class="conn-dot" aria-hidden="true"></span>
+                    <span class="conn-label">Ao vivo</span>
+                  </span>
                 </div>
 
                 <div style="display: flex; align-items: center; gap: 6px;">
@@ -485,12 +583,12 @@
                 </div>
               </div>
 
-              <!-- Identificação clara de Aprendiz e Tutor com presença ao vivo -->
+              <!-- Identificação clara de Aprendiz e Tutor com @usuário e presença ao vivo -->
               <div class="participants-bar">
                 <div class="participant-chip">
                   <div>
                     <div style="font-weight: 800;" id="chat-aprendiz-name">Aprendiz</div>
-                    <div style="color: var(--aj-muted); font-size: 0.72rem;">Aprendiz · <span id="chat-aprendiz-id">ALU-0000</span></div>
+                    <div style="color: var(--aj-muted); font-size: 0.72rem;">Aprendiz · <span id="chat-aprendiz-id">@aprendiz</span></div>
                   </div>
                   <span id="dot-aprendiz" class="presence-dot" title="Status na sala"></span>
                 </div>
@@ -498,7 +596,7 @@
                 <div class="participant-chip">
                   <div>
                     <div style="font-weight: 800;" id="chat-tutor-name">Tutor</div>
-                    <div style="color: var(--aj-muted); font-size: 0.72rem;">Tutor · <span id="chat-tutor-id">ALU-0000</span></div>
+                    <div style="color: var(--aj-muted); font-size: 0.72rem;">Tutor · <span id="chat-tutor-id">@tutor</span></div>
                   </div>
                   <span id="dot-tutor" class="presence-dot" title="Status na sala"></span>
                 </div>
@@ -519,7 +617,12 @@
               <div id="chat-doubt-desc" style="color: var(--aj-muted); margin-top: 4px; overflow-wrap: anywhere;"></div>
             </div>
 
-            <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
+            <div class="chat-messages-wrap">
+              <div id="chat-messages" class="chat-messages" role="log" aria-live="polite"></div>
+              <button id="btn-room-scroll-bottom" class="scroll-bottom-btn hidden" type="button">
+                Novas mensagens ↓
+              </button>
+            </div>
             <div id="chat-typing" class="typing-indicator"></div>
 
             <!-- Chips de apoio pedagógico para Português e Matemática -->
@@ -540,14 +643,17 @@
             <div class="profile-header-row">
               <div class="profile-identity">
                 <div id="prof-avatar" class="avatar avatar-lg">AJ</div>
-                <div>
+                <div style="min-width: 0;">
                   <h1 class="section-title" id="prof-name">Nome do Aluno</h1>
-                  <p class="section-subtitle" id="prof-grade">3º Ano EM</p>
+                  <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                    <button id="btn-copy-my-id" type="button" class="handle-pill" style="cursor: pointer;" title="Copiar meu @usuário">
+                      @estudante
+                    </button>
+                    <span id="prof-internal-id" class="id-tag" title="Código interno de referência">ALU-0000</span>
+                  </div>
+                  <p class="section-subtitle" id="prof-email-grade" style="margin-top: 3px;">email@exemplo.com · 3º Ano EM</p>
                 </div>
               </div>
-              <button id="btn-copy-my-id" type="button" class="id-tag" style="padding: 7px 13px; font-size: 0.84rem; cursor: pointer;" title="Copiar meu ID de Aluno">
-                ALU-0000
-              </button>
             </div>
 
             <div class="stats-grid">
@@ -562,6 +668,38 @@
               <div class="stat-box">
                 <div class="stat-value" id="prof-rating">—</div>
                 <div class="stat-label">Didática ★</div>
+              </div>
+            </div>
+
+            <div class="profile-edit-grid">
+              <div class="form-group">
+                <label class="form-label" for="prof-edit-name">Nome de exibição</label>
+                <input id="prof-edit-name" class="input" type="text" maxlength="60" />
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="prof-edit-username">Seu @usuário</label>
+                <div class="username-input-wrap">
+                  <span class="username-prefix" aria-hidden="true">@</span>
+                  <input id="prof-edit-username" class="input" type="text" maxlength="24" autocapitalize="none" spellcheck="false" />
+                </div>
+                <div id="prof-username-status" class="field-status">Seu @ único na rede de estudos.</div>
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="prof-edit-email">E-mail vinculado (privado)</label>
+                <input id="prof-edit-email" class="input" type="email" maxlength="120" />
+              </div>
+
+              <div class="form-group">
+                <label class="form-label" for="prof-edit-grade">Série ou etapa atual</label>
+                <select id="prof-edit-grade" class="select">
+                  <option value="8º ou 9º Ano EF">8º ou 9º Ano (Fundamental II)</option>
+                  <option value="1º Ano EM">1º Ano do Ensino Médio</option>
+                  <option value="2º Ano EM">2º Ano do Ensino Médio</option>
+                  <option value="3º Ano EM · ENEM">3º Ano EM / Preparação ENEM</option>
+                  <option value="Jovem Aprendiz">Jovem Aprendiz</option>
+                </select>
               </div>
             </div>
 
@@ -593,9 +731,23 @@
               </div>
             </div>
 
-            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
-              <button id="btn-save-profile" type="button" class="btn btn-primary" style="flex: 2;">Salvar preferências</button>
-              <button id="btn-logout" type="button" class="btn btn-secondary" style="flex: 1;">Trocar de conta</button>
+            <details class="password-change-details">
+              <summary>Alterar senha da conta (opcional)</summary>
+              <div class="profile-edit-grid" style="margin-top: 10px;">
+                <div class="form-group" style="margin-bottom: 0;">
+                  <label class="form-label" for="prof-current-pwd">Senha atual</label>
+                  <input id="prof-current-pwd" class="input" type="password" placeholder="Digite sua senha atual" autocomplete="current-password" />
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                  <label class="form-label" for="prof-new-pwd">Nova senha</label>
+                  <input id="prof-new-pwd" class="input" type="password" placeholder="Mínimo de 6 caracteres" minlength="6" autocomplete="new-password" />
+                </div>
+              </div>
+            </details>
+
+            <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px;">
+              <button id="btn-save-profile" type="button" class="btn btn-primary" style="flex: 2;">Salvar alterações</button>
+              <button id="btn-logout" type="button" class="btn btn-secondary" style="flex: 1;">Sair da conta</button>
             </div>
           </div>
 

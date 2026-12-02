@@ -11,6 +11,12 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: '*' },
+  pingInterval: 10000,
+  pingTimeout: 8000,
+  connectionStateRecovery: {
+    maxDisconnectionDuration: 2 * 60 * 1000,
+    skipMiddlewares: true,
+  },
 });
 
 // Controle de presença em tempo real por sala: Map<roomId, Map<socketId, studentId>>
@@ -75,6 +81,46 @@ function trackLeaveSocket(socketId) {
   return affectedRooms;
 }
 
+function bindSocketToStudent(socket, studentId) {
+  const cleanId = String(studentId || '').trim().toUpperCase();
+  if (!cleanId) return '';
+
+  const previousId = socket.data.studentId;
+  if (previousId && previousId !== cleanId) {
+    socket.leave(`student:${previousId}`);
+    const wentOffline = untrackStudentSocket(socket.id);
+    for (const offId of wentOffline) {
+      io.emit('presence:student', { studentId: offId, isOnline: false });
+    }
+  }
+
+  const wasOnline = isStudentOnline(cleanId);
+  socket.data.studentId = cleanId;
+  socket.join(`student:${cleanId}`);
+  trackStudentOnline(cleanId, socket.id);
+
+  if (!wasOnline) {
+    io.emit('presence:student', { studentId: cleanId, isOnline: true });
+  }
+  return cleanId;
+}
+
+async function resolveSocketStudentId(socket, explicitId, token) {
+  if (token) {
+    const verified = await db.verifyAuthToken(token);
+    if (verified?.studentId) {
+      return bindSocketToStudent(socket, verified.studentId);
+    }
+  }
+  if (socket.data.studentId) {
+    return socket.data.studentId;
+  }
+  if (explicitId) {
+    return bindSocketToStudent(socket, explicitId);
+  }
+  return '';
+}
+
 app.use(express.json({ limit: '64kb' }));
 
 // Cabeçalhos adequados para PWA (Service Worker e Manifest)
@@ -99,37 +145,86 @@ app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
 });
 
+// Identificação instantânea já no handshake (evita janela de corrida antes do primeiro evento)
+io.use(async (socket, next) => {
+  try {
+    const authPayload = socket.handshake?.auth || {};
+    if (authPayload.token) {
+      const verified = await db.verifyAuthToken(authPayload.token);
+      if (verified?.studentId) {
+        socket.data.handshakeStudentId = verified.studentId;
+      }
+    } else if (authPayload.studentId) {
+      socket.data.handshakeStudentId = String(authPayload.studentId).trim().toUpperCase();
+    }
+  } catch (_) {
+    // segue sem bloquear conexão
+  }
+  next();
+});
+
 io.on('connection', (socket) => {
-  socket.on('student:identify', ({ studentId } = {}) => {
-    if (!studentId) return;
-    const cleanId = String(studentId).trim().toUpperCase();
-    const wasOnline = isStudentOnline(cleanId);
-    socket.data.studentId = cleanId;
-    socket.join(`student:${cleanId}`);
-    trackStudentOnline(cleanId, socket.id);
-    if (!wasOnline) {
-      io.emit('presence:student', { studentId: cleanId, isOnline: true });
+  if (socket.data.handshakeStudentId) {
+    bindSocketToStudent(socket, socket.data.handshakeStudentId);
+  }
+
+  socket.on('student:identify', async ({ studentId, token } = {}, ack) => {
+    try {
+      let resolvedId = '';
+      if (token) {
+        const verified = await db.verifyAuthToken(token);
+        if (verified?.studentId) {
+          resolvedId = bindSocketToStudent(socket, verified.studentId);
+        }
+      } else if (studentId) {
+        resolvedId = bindSocketToStudent(socket, studentId);
+      }
+      if (!resolvedId) {
+        if (typeof ack === 'function') ack({ error: 'Identificação inválida.' });
+        return;
+      }
+      if (typeof ack === 'function') {
+        ack({ ok: true, studentId: resolvedId, serverTime: Date.now() });
+      }
+    } catch (err) {
+      if (typeof ack === 'function') ack({ error: err.message });
     }
   });
 
-  socket.on('room:join', async ({ roomId, studentId } = {}, ack) => {
+  socket.on('student:logout', () => {
+    const prev = socket.data.studentId;
+    if (prev) {
+      socket.leave(`student:${prev}`);
+      socket.data.studentId = null;
+      socket.data.handshakeStudentId = null;
+    }
+    const wentOffline = untrackStudentSocket(socket.id);
+    for (const studentId of wentOffline) {
+      io.emit('presence:student', { studentId, isOnline: false });
+    }
+    const affected = trackLeaveSocket(socket.id);
+    for (const roomId of affected) {
+      socket.leave(`room:${roomId}`);
+      io.to(`room:${roomId}`).emit('room:presence', {
+        roomId,
+        onlineStudentIds: getRoomPresence(roomId),
+      });
+    }
+  });
+
+  // Sala de Estudo 15m: entra na sala imediatamente usando cache e faz delta sync (afterId)
+  socket.on('room:join', async ({ roomId, studentId, afterId } = {}, ack) => {
     try {
       const cleanRoomId = String(roomId || '').trim().toUpperCase();
-      const cleanStudentId = String(studentId || '').trim().toUpperCase();
-      const room = await db.getRoomDetails(cleanRoomId);
+      const cleanStudentId = await resolveSocketStudentId(socket, studentId);
+      const membership = await db.getRoomMembership(cleanRoomId, cleanStudentId);
 
-      if (!room) {
+      if (!membership) {
         if (typeof ack === 'function') ack({ error: 'Sala não encontrada.' });
         return;
       }
-      if (room.aprendiz.id !== cleanStudentId && room.tutor.id !== cleanStudentId) {
-        if (typeof ack === 'function') {
-          ack({ error: 'Seu ID de aluno não faz parte desta sala.' });
-        }
-        return;
-      }
 
-      socket.data.studentId = cleanStudentId;
+      // Join imediato na sala do Socket.IO antes de qualquer consulta adicional
       socket.join(`room:${cleanRoomId}`);
       trackJoinRoom(cleanRoomId, socket.id, cleanStudentId);
 
@@ -139,8 +234,35 @@ io.on('connection', (socket) => {
         onlineStudentIds,
       });
 
-      if (typeof ack === 'function') {
-        ack({ ok: true, room, onlineStudentIds, serverTime: Date.now() });
+      const hasAfterId = afterId !== undefined && afterId !== null && Number.isFinite(Number(afterId));
+      if (hasAfterId) {
+        const delta = await db.listRoomMessagesAfter({
+          roomId: cleanRoomId,
+          studentId: cleanStudentId,
+          afterId: Number(afterId),
+        });
+        if (typeof ack === 'function') {
+          ack({
+            ok: true,
+            roomId: cleanRoomId,
+            status: delta?.status || membership.status,
+            messages: delta?.messages || [],
+            onlineStudentIds,
+            serverTime: Date.now(),
+          });
+        }
+      } else {
+        const room = await db.getRoomDetails(cleanRoomId);
+        if (typeof ack === 'function') {
+          ack({
+            ok: true,
+            roomId: cleanRoomId,
+            room,
+            messages: room?.messages || [],
+            onlineStudentIds,
+            serverTime: Date.now(),
+          });
+        }
       }
     } catch (err) {
       if (typeof ack === 'function') ack({ error: err.message });
@@ -161,60 +283,101 @@ io.on('connection', (socket) => {
     }
   });
 
-  socket.on('room:typing', ({ roomId, studentId, studentName, isTyping } = {}) => {
-    if (!roomId || !studentId) return;
+  socket.on('room:typing', async ({ roomId, studentId, studentName, studentUsername, isTyping } = {}) => {
+    if (!roomId) return;
     const cleanRoomId = String(roomId).trim().toUpperCase();
-    socket.to(`room:${cleanRoomId}`).emit('room:typing', {
+    const cleanStudentId = socket.data.studentId || String(studentId || '').trim().toUpperCase();
+    if (!cleanStudentId) return;
+
+    const payload = {
       roomId: cleanRoomId,
-      studentId: String(studentId).trim().toUpperCase(),
+      studentId: cleanStudentId,
       studentName: String(studentName || '').slice(0, 40),
+      studentUsername: String(studentUsername || '').slice(0, 30),
       isTyping: Boolean(isTyping),
-    });
+    };
+
+    try {
+      const membership = await db.getRoomMembership(cleanRoomId, cleanStudentId);
+      const peerId =
+        membership && membership.aprendizId === cleanStudentId
+          ? membership.tutorId
+          : membership?.aprendizId;
+      if (peerId) {
+        socket.to(`room:${cleanRoomId}`).to(`student:${peerId}`).emit('room:typing', payload);
+        return;
+      }
+    } catch (_) {
+      // fallback para room padrão
+    }
+    socket.to(`room:${cleanRoomId}`).emit('room:typing', payload);
   });
 
-  socket.on('room:message', async ({ roomId, studentId, content } = {}, ack) => {
+  socket.on('room:message', async ({ roomId, studentId, content, clientMsgId } = {}, ack) => {
     try {
-      const message = await db.addRoomMessage({
+      const senderId = await resolveSocketStudentId(socket, studentId);
+      const result = await db.addRoomMessage({
         roomId,
-        senderId: studentId,
+        senderId,
         content,
+        clientMsgId: clientMsgId || null,
       });
-      io.to(`room:${message.roomId}`).emit('room:new_message', message);
-      if (typeof ack === 'function') ack({ ok: true, message });
+
+      if (!result.deduplicated) {
+        io.to(`room:${result.message.roomId}`)
+          .to(`student:${result.aprendizId}`)
+          .to(`student:${result.tutorId}`)
+          .emit('room:new_message', result.message);
+      }
+
+      if (typeof ack === 'function') {
+        ack({ ok: true, message: result.message, deduplicated: result.deduplicated });
+      }
     } catch (err) {
       if (typeof ack === 'function') ack({ error: err.message });
     }
   });
 
-  // Chat Direto de Estudos (1-para-1 assíncrono / tempo real)
-  socket.on('dm:join', async ({ threadId, studentId } = {}, ack) => {
+  // Chat Direto de Estudos (1-para-1): entra imediatamente via cache + delta sync leve
+  socket.on('dm:join', async ({ threadId, studentId, afterId } = {}, ack) => {
     try {
       const cleanThreadId = String(threadId || '').trim().toUpperCase();
-      const cleanStudentId = String(studentId || '').trim().toUpperCase();
-      const thread = await db.getDirectThreadDetails({
-        threadId: cleanThreadId,
-        studentId: cleanStudentId,
-        markRead: true,
-      });
+      const cleanStudentId = await resolveSocketStudentId(socket, studentId);
+      const membership = await db.getDirectThreadMembership(cleanThreadId, cleanStudentId);
 
-      if (!thread) {
+      if (!membership) {
         if (typeof ack === 'function') ack({ error: 'Conversa direta não encontrada.' });
         return;
       }
 
-      socket.data.studentId = cleanStudentId;
-      trackStudentOnline(cleanStudentId, socket.id);
+      // Join imediato na sala DM antes de consultar mensagens pendentes
       socket.join(`dm:${cleanThreadId}`);
+
+      const cleanAfter = Number.isFinite(Number(afterId)) ? Math.max(0, Number(afterId)) : 0;
+      const delta = await db.listDirectMessagesAfter({
+        threadId: cleanThreadId,
+        studentId: cleanStudentId,
+        afterId: cleanAfter,
+        markRead: true,
+      });
+
+      if (delta?.markedReadAt && membership.peerId) {
+        io.to(`dm:${cleanThreadId}`)
+          .to(`student:${membership.peerId}`)
+          .emit('dm:messages_read', {
+            threadId: cleanThreadId,
+            readerId: cleanStudentId,
+            readAt: delta.markedReadAt,
+          });
+      }
 
       if (typeof ack === 'function') {
         ack({
           ok: true,
-          thread: {
-            ...thread,
-            peer: thread.peer
-              ? { ...thread.peer, isOnline: isStudentOnline(thread.peer.id) }
-              : null,
-          },
+          threadId: cleanThreadId,
+          messages: delta?.messages || [],
+          peerReadUpToId: delta?.peerReadUpToId || 0,
+          peerOnline: isStudentOnline(membership.peerId),
           serverTime: Date.now(),
         });
       }
@@ -228,36 +391,79 @@ io.on('connection', (socket) => {
     socket.leave(`dm:${String(threadId).trim().toUpperCase()}`);
   });
 
-  socket.on('dm:typing', ({ threadId, studentId, studentName, isTyping } = {}) => {
-    if (!threadId || !studentId) return;
-    const cleanThreadId = String(threadId).trim().toUpperCase();
-    socket.to(`dm:${cleanThreadId}`).emit('dm:typing', {
-      threadId: cleanThreadId,
-      studentId: String(studentId).trim().toUpperCase(),
-      studentName: String(studentName || '').slice(0, 40),
-      isTyping: Boolean(isTyping),
-    });
+  socket.on('dm:read', async ({ threadId, studentId } = {}, ack) => {
+    try {
+      const cleanStudentId = await resolveSocketStudentId(socket, studentId);
+      const res = await db.markDirectThreadRead({ threadId, studentId: cleanStudentId });
+      if (res && res.updatedCount > 0 && res.peerId) {
+        io.to(`dm:${res.threadId}`)
+          .to(`student:${res.peerId}`)
+          .emit('dm:messages_read', {
+            threadId: res.threadId,
+            readerId: cleanStudentId,
+            readAt: res.readAt,
+          });
+      }
+      if (typeof ack === 'function') ack({ ok: true, updatedCount: res?.updatedCount || 0 });
+    } catch (err) {
+      if (typeof ack === 'function') ack({ error: err.message });
+    }
   });
 
-  socket.on('dm:message', async ({ threadId, studentId, content } = {}, ack) => {
+  socket.on('dm:typing', async ({ threadId, studentId, studentName, studentUsername, isTyping } = {}) => {
+    if (!threadId) return;
+    const cleanThreadId = String(threadId).trim().toUpperCase();
+    const cleanStudentId = socket.data.studentId || String(studentId || '').trim().toUpperCase();
+    if (!cleanStudentId) return;
+
+    const payload = {
+      threadId: cleanThreadId,
+      studentId: cleanStudentId,
+      studentName: String(studentName || '').slice(0, 40),
+      studentUsername: String(studentUsername || '').slice(0, 30),
+      isTyping: Boolean(isTyping),
+    };
+
     try {
+      const membership = await db.getDirectThreadMembership(cleanThreadId, cleanStudentId);
+      if (membership?.peerId) {
+        socket.to(`dm:${cleanThreadId}`).to(`student:${membership.peerId}`).emit('dm:typing', payload);
+        return;
+      }
+    } catch (_) {
+      // fallback para sala DM padrão
+    }
+    socket.to(`dm:${cleanThreadId}`).emit('dm:typing', payload);
+  });
+
+  socket.on('dm:message', async ({ threadId, studentId, content, clientMsgId } = {}, ack) => {
+    try {
+      const senderId = await resolveSocketStudentId(socket, studentId);
       const result = await db.addDirectMessage({
         threadId,
-        senderId: studentId,
+        senderId,
         content,
+        clientMsgId: clientMsgId || null,
       });
 
-      io.to(`dm:${result.threadId}`).emit('dm:new_message', result.message);
-      io.to(`student:${result.senderId}`).emit('dm:inbox_updated', {
-        threadId: result.threadId,
-        message: result.message,
-      });
-      io.to(`student:${result.recipientId}`).emit('dm:inbox_updated', {
-        threadId: result.threadId,
-        message: result.message,
-      });
+      if (!result.deduplicated) {
+        // Entrega deduplicada simultaneamente para a sala DM e os canais pessoais dos 2 usuários
+        io.to(`dm:${result.threadId}`)
+          .to(`student:${result.senderId}`)
+          .to(`student:${result.recipientId}`)
+          .emit('dm:new_message', result.message);
 
-      if (typeof ack === 'function') ack({ ok: true, message: result.message });
+        io.to(`student:${result.senderId}`)
+          .to(`student:${result.recipientId}`)
+          .emit('dm:inbox_updated', {
+            threadId: result.threadId,
+            message: result.message,
+          });
+      }
+
+      if (typeof ack === 'function') {
+        ack({ ok: true, message: result.message, deduplicated: result.deduplicated });
+      }
     } catch (err) {
       if (typeof ack === 'function') ack({ error: err.message });
     }
@@ -293,7 +499,10 @@ const expirationTimer = setInterval(async () => {
       });
       const tutor = await db.getStudentById(room.tutor.id);
 
-      io.to(`room:${room.id}`).emit('room:completed', { room });
+      io.to(`room:${room.id}`)
+        .to(`student:${room.aprendiz.id}`)
+        .to(`student:${room.tutor.id}`)
+        .emit('room:completed', { room });
       io.to(`student:${room.aprendiz.id}`).emit('room:completed_notify', { room });
       io.to(`student:${room.tutor.id}`).emit('room:completed_notify', { room });
       if (tutor) {

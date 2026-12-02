@@ -2,6 +2,7 @@
 (() => {
   'use strict';
 
+  const STORAGE_TOKEN_KEY = 'aj_auth_token';
   const STORAGE_STUDENT_KEY = 'aj_student_id';
   const STORAGE_THEME_KEY = 'aj_theme';
   const ROOM_TOTAL_MS = 15 * 60 * 1000;
@@ -38,6 +39,7 @@
 
   const state = {
     student: null,
+    authToken: localStorage.getItem(STORAGE_TOKEN_KEY) || '',
     doubts: [],
     myRooms: [],
     directoryStudents: [],
@@ -49,6 +51,8 @@
     networkQuery: '',
     networkSearchTimer: null,
     dmTypingTimeout: null,
+    dmPeerTypingClearTimer: null,
+    roomPeerTypingClearTimer: null,
     stats: { openDoubts: 0, activeRooms: 0, completedSessions: 0 },
     currentFilter: 'ALL',
     searchQuery: '',
@@ -64,9 +68,32 @@
     didacticsStars: 5,
     connectionStars: 5,
     deferredInstallPrompt: null,
+    regUsernameTouched: false,
+    usernameCheckTimers: {},
+    activeSyncTimer: null,
+    activeSyncInFlight: false,
+    socketStatus: 'reconnecting', // 'connected' | 'reconnecting' | 'offline'
   };
 
   const el = (id) => document.getElementById(id);
+
+  function getHandle(studentOrPeer) {
+    if (!studentOrPeer) return '';
+    if (studentOrPeer.handle) return studentOrPeer.handle;
+    if (studentOrPeer.username) return `@${studentOrPeer.username}`;
+    return studentOrPeer.id || '';
+  }
+
+  function formatSenderHandle(msg) {
+    if (!msg) return '';
+    if (msg.senderHandle) return msg.senderHandle;
+    if (msg.senderUsername) return `@${msg.senderUsername}`;
+    return msg.senderId || '';
+  }
+
+  function makeClientMsgId() {
+    return `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  }
 
   function getInitials(name) {
     const parts = String(name || 'AJ')
@@ -78,15 +105,21 @@
     return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
   }
 
-  function showToast(message) {
+  function showToast(message, options = {}) {
     const container = el('toast-container');
     const item = document.createElement('div');
-    item.className = 'toast';
+    item.className = options.onClick ? 'toast clickable' : 'toast';
     item.textContent = message;
+    if (options.onClick) {
+      item.addEventListener('click', () => {
+        item.remove();
+        options.onClick();
+      });
+    }
     container.appendChild(item);
     setTimeout(() => {
       item.remove();
-    }, 3600);
+    }, options.durationMs || 3800);
   }
 
   function copyToClipboard(text, label) {
@@ -123,17 +156,54 @@
     return d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   }
 
+  function suggestHandleClient(name) {
+    const ascii = String(name || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s._]/g, ' ')
+      .trim();
+    const parts = ascii.split(/\s+/).filter(Boolean);
+    let base = parts.length >= 2 ? `${parts[0]}.${parts[parts.length - 1]}` : parts[0] || '';
+    return base
+      .replace(/[._]{2,}/g, '.')
+      .replace(/^[._]+|[._]+$/g, '')
+      .slice(0, 20);
+  }
+
+  function sanitizeHandleTyping(raw) {
+    return String(raw || '')
+      .replace(/^@+/, '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9._]/g, '')
+      .slice(0, 24);
+  }
+
   async function api(path, options = {}) {
+    const headers = {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    };
+    if (state.authToken) {
+      headers.Authorization = `Bearer ${state.authToken}`;
+    }
     const res = await fetch(`/api${path}`, {
-      headers: { 'Content-Type': 'application/json' },
       ...options,
+      headers,
     });
     const data = await res.json().catch(() => ({}));
     if (data.serverTime) {
       state.serverClockOffsetMs = data.serverTime - Date.now();
     }
     if (!res.ok) {
-      throw new Error(data.error || 'Falha na comunicação com o servidor.');
+      const err = new Error(data.error || 'Falha na comunicação com o servidor.');
+      err.status = res.status;
+      err.code = data.code;
+      err.legacyStudent = data.legacyStudent;
+      err.suggestion = data.suggestion;
+      throw err;
     }
     return data;
   }
@@ -168,13 +238,238 @@
   }
 
   /* ========================================================================
-     SOCKET.IO EM TEMPO REAL
+     VERIFICAÇÃO EM TEMPO REAL DE DISPONIBILIDADE DO @USUÁRIO
      ======================================================================== */
-  const socket = io({ autoConnect: true });
+  function attachUsernameAvailabilityCheck(inputId, statusId, { excludeSelf = false } = {}) {
+    const input = el(inputId);
+    const statusEl = el(statusId);
+    if (!input || !statusEl) return;
+
+    const runCheck = () => {
+      const cleaned = sanitizeHandleTyping(input.value);
+      if (input.value !== cleaned) {
+        input.value = cleaned;
+      }
+
+      clearTimeout(state.usernameCheckTimers[inputId]);
+
+      if (!cleaned) {
+        statusEl.className = 'field-status';
+        statusEl.textContent = 'Use letras sem acento, números, ponto (.) ou underline (_).';
+        return;
+      }
+
+      if (cleaned.length < 3) {
+        statusEl.className = 'field-status unavailable';
+        statusEl.textContent = 'Mínimo de 3 caracteres para o @usuário.';
+        return;
+      }
+
+      if (excludeSelf && state.student && cleaned === state.student.username) {
+        statusEl.className = 'field-status available';
+        statusEl.textContent = `Seu @usuário atual: @${cleaned}`;
+        return;
+      }
+
+      statusEl.className = 'field-status';
+      statusEl.textContent = `Verificando @${cleaned}...`;
+
+      state.usernameCheckTimers[inputId] = setTimeout(async () => {
+        try {
+          const excludeParam =
+            excludeSelf && state.student
+              ? `&excludeStudentId=${encodeURIComponent(state.student.id)}`
+              : '';
+          const res = await api(
+            `/auth/check-username?username=${encodeURIComponent(cleaned)}${excludeParam}`
+          );
+          if (sanitizeHandleTyping(input.value) !== cleaned) return;
+
+          if (res.available) {
+            statusEl.className = 'field-status available';
+            statusEl.textContent = `Disponível: ${res.handle}`;
+          } else {
+            statusEl.className = 'field-status unavailable';
+            statusEl.innerHTML = escapeHtml(res.reason || 'Indisponível');
+            if (res.suggestion) {
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'suggestion-chip-btn';
+              btn.textContent = `Usar @${res.suggestion}`;
+              btn.addEventListener('click', () => {
+                input.value = res.suggestion;
+                if (inputId === 'reg-username') state.regUsernameTouched = true;
+                runCheck();
+              });
+              statusEl.appendChild(btn);
+            }
+          }
+        } catch (_) {
+          // silencioso
+        }
+      }, 260);
+    };
+
+    input.addEventListener('input', () => {
+      if (inputId === 'reg-username') {
+        state.regUsernameTouched = Boolean(input.value.trim());
+      }
+      runCheck();
+    });
+
+    return runCheck;
+  }
+
+  /* ========================================================================
+     SOCKET.IO EM TEMPO REAL COM RECONEXÃO AGRESSIVA & DELTA SYNC
+     ======================================================================== */
+  const socket = io({
+    autoConnect: true,
+    transports: ['websocket', 'polling'],
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 500,
+    reconnectionDelayMax: 3000,
+    timeout: 10000,
+    auth: (cb) => {
+      cb({
+        token: state.authToken || localStorage.getItem(STORAGE_TOKEN_KEY) || undefined,
+        studentId: state.student?.id || localStorage.getItem(STORAGE_STUDENT_KEY) || undefined,
+      });
+    },
+  });
+
+  function updateConnectionStatusUI() {
+    const status = !navigator.onLine
+      ? 'offline'
+      : socket.connected
+        ? 'connected'
+        : 'reconnecting';
+    state.socketStatus = status;
+
+    const labelMap = {
+      connected: 'Ao vivo',
+      reconnecting: 'Sincronizando...',
+      offline: 'Offline',
+    };
+
+    ['dm-conn-status', 'room-conn-status'].forEach((id) => {
+      const pill = el(id);
+      if (!pill) return;
+      pill.className = `conn-pill ${status}`;
+      const lbl = pill.querySelector('.conn-label');
+      if (lbl) lbl.textContent = labelMap[status];
+    });
+
+    scheduleActiveChatSync();
+  }
+
+  function getMaxConfirmedMessageId(messages) {
+    let maxId = 0;
+    for (const m of messages || []) {
+      const num = Number(m?.id || 0);
+      if (Number.isFinite(num) && num > maxId) maxId = num;
+    }
+    return maxId;
+  }
+
+  function isNearBottom(container, threshold = 140) {
+    if (!container) return true;
+    return container.scrollHeight - container.scrollTop - container.clientHeight <= threshold;
+  }
+
+  function scheduleActiveChatSync() {
+    if (state.activeSyncTimer) {
+      clearInterval(state.activeSyncTimer);
+      state.activeSyncTimer = null;
+    }
+    if (!state.student) return;
+    if (state.currentView !== 'direct-chat' && state.currentView !== 'chat') return;
+
+    // Quando o WebSocket está fora, faz polling delta rápido (2.5s); quando conectado, checagem leve de segurança (12s)
+    const intervalMs = socket.connected ? 12000 : 2500;
+    state.activeSyncTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        syncActiveConversationDelta();
+      }
+    }, intervalMs);
+  }
+
+  async function syncActiveConversationDelta() {
+    if (!state.student || !navigator.onLine || state.activeSyncInFlight) return;
+
+    if (state.currentView === 'direct-chat' && state.activeDirectThread) {
+      state.activeSyncInFlight = true;
+      try {
+        const threadId = state.activeDirectThread.id;
+        const afterId = getMaxConfirmedMessageId(state.activeDirectThread.messages);
+        const delta = await api(
+          `/chats/${encodeURIComponent(threadId)}/messages?studentId=${encodeURIComponent(state.student.id)}&afterId=${afterId}&markRead=1`
+        );
+        if (!state.activeDirectThread || state.activeDirectThread.id !== threadId) return;
+
+        if (delta.messages && delta.messages.length > 0) {
+          for (const m of delta.messages) {
+            reconcileDirectMessage(m);
+          }
+        }
+        if (delta.peerReadUpToId) {
+          applyDmReadReceiptUpTo(threadId, delta.peerReadUpToId);
+        }
+        if (typeof delta.peerOnline === 'boolean' && state.activeDirectThread.peer) {
+          state.activeDirectThread.peer.isOnline = delta.peerOnline;
+          el('dm-peer-dot').classList.toggle('online', delta.peerOnline);
+        }
+      } catch (_) {
+        // silencioso
+      } finally {
+        state.activeSyncInFlight = false;
+      }
+      return;
+    }
+
+    if (state.currentView === 'chat' && state.activeRoom) {
+      state.activeSyncInFlight = true;
+      try {
+        const roomId = state.activeRoom.id;
+        const afterId = getMaxConfirmedMessageId(state.activeRoom.messages);
+        const delta = await api(
+          `/rooms/${encodeURIComponent(roomId)}/messages?studentId=${encodeURIComponent(state.student.id)}&afterId=${afterId}`
+        );
+        if (!state.activeRoom || state.activeRoom.id !== roomId) return;
+
+        if (delta.messages && delta.messages.length > 0) {
+          for (const m of delta.messages) {
+            reconcileRoomMessage(m);
+          }
+        }
+        if (Array.isArray(delta.onlineStudentIds)) {
+          state.onlineRoomPeers = delta.onlineStudentIds;
+          updateRoomPresenceDots();
+        }
+        if (delta.status && delta.status !== state.activeRoom.status) {
+          const { room } = await api(
+            `/rooms/${encodeURIComponent(roomId)}?studentId=${encodeURIComponent(state.student.id)}`
+          );
+          state.activeRoom = room;
+          renderChatRoomState();
+          if (room.status === 'COMPLETED') openRatingModal(room);
+        }
+      } catch (_) {
+        // silencioso
+      } finally {
+        state.activeSyncInFlight = false;
+      }
+    }
+  }
 
   socket.on('connect', () => {
+    updateConnectionStatusUI();
     if (state.student) {
-      socket.emit('student:identify', { studentId: state.student.id });
+      socket.emit('student:identify', {
+        studentId: state.student.id,
+        token: state.authToken || undefined,
+      });
     }
     if (state.activeRoom && state.currentView === 'chat') {
       joinRoomSocket(state.activeRoom.id);
@@ -182,6 +477,18 @@
     if (state.activeDirectThread && state.currentView === 'direct-chat') {
       joinDirectThreadSocket(state.activeDirectThread.id);
     }
+  });
+
+  socket.on('disconnect', () => {
+    updateConnectionStatusUI();
+  });
+
+  socket.on('connect_error', () => {
+    updateConnectionStatusUI();
+  });
+
+  socket.io.on('reconnect_attempt', () => {
+    updateConnectionStatusUI();
   });
 
   socket.on('stats:updated', (stats) => {
@@ -214,7 +521,8 @@
     refreshMyRooms();
     const isAprendiz = room.aprendiz.id === state.student.id;
     if (isAprendiz) {
-      showToast(`Match! ${room.tutor.name} (${room.tutor.id}) entrou na sala ${room.id}!`);
+      const handle = getHandle(room.tutor);
+      showToast(`Match! ${room.tutor.name} (${handle}) entrou na sala ${room.id}!`);
     }
     openChatRoom(room.id);
   });
@@ -226,21 +534,33 @@
   });
 
   socket.on('room:new_message', (msg) => {
-    if (!state.activeRoom || state.activeRoom.id !== msg.roomId) return;
-    const already = state.activeRoom.messages.some((m) => m.id === msg.id);
-    if (!already) {
-      state.activeRoom.messages.push(msg);
-      appendMessageBubble(msg);
-      scrollChatToBottom();
+    if (!state.student || !msg) return;
+    const isActiveThisRoom =
+      state.currentView === 'chat' && state.activeRoom && state.activeRoom.id === msg.roomId;
+
+    if (state.activeRoom && state.activeRoom.id === msg.roomId) {
+      reconcileRoomMessage(msg);
+    }
+
+    if (!isActiveThisRoom && msg.senderId !== state.student.id && msg.senderRole !== 'SYSTEM') {
+      const handle = formatSenderHandle(msg);
+      showToast(`Sala ${msg.roomId} · ${msg.senderName} (${handle}): "${msg.content.slice(0, 44)}"`, {
+        onClick: () => openChatRoom(msg.roomId),
+      });
     }
   });
 
-  socket.on('room:typing', ({ roomId, studentId, studentName, isTyping }) => {
+  socket.on('room:typing', ({ roomId, studentId, studentName, studentUsername, isTyping }) => {
     if (!state.activeRoom || state.activeRoom.id !== roomId) return;
     if (!state.student || studentId === state.student.id) return;
-    el('chat-typing').textContent = isTyping
-      ? `${studentName} (${studentId}) está escrevendo...`
-      : '';
+    const tag = studentUsername ? `@${studentUsername}` : studentId;
+    el('chat-typing').textContent = isTyping ? `${studentName} (${tag}) está escrevendo...` : '';
+    clearTimeout(state.roomPeerTypingClearTimer);
+    if (isTyping) {
+      state.roomPeerTypingClearTimer = setTimeout(() => {
+        el('chat-typing').textContent = '';
+      }, 3800);
+    }
   });
 
   socket.on('room:completed', ({ room }) => {
@@ -289,42 +609,110 @@
     }
   });
 
-  socket.on('dm:new_message', (msg) => {
-    if (!state.activeDirectThread || state.activeDirectThread.id !== msg.threadId) return;
-    const exists = state.activeDirectThread.messages.some((m) => m.id === msg.id);
-    if (!exists) {
-      state.activeDirectThread.messages.push(msg);
-      appendDirectMessageBubble(msg);
-      scrollDmToBottom();
+  function updateDirectThreadPreviewInMemory(threadId, msg, { incrementUnread = false } = {}) {
+    if (!threadId || !msg) return false;
+    const idx = state.directThreads.findIndex((t) => t.id === threadId);
+    if (idx === -1) return false;
+
+    const current = state.directThreads[idx];
+    const updated = {
+      ...current,
+      lastMessageText: String(msg.content || '').slice(0, 140),
+      lastSenderId: msg.senderId,
+      lastMessageAt: Number(msg.createdAt || Date.now()),
+      unreadCount: incrementUnread ? Number(current.unreadCount || 0) + 1 : 0,
+    };
+
+    const next = [updated, ...state.directThreads.filter((_, i) => i !== idx)];
+    state.directThreads = next;
+    state.unreadDmTotal = next.reduce((acc, t) => acc + Number(t.unreadCount || 0), 0);
+    updateDmAndSavedBadges();
+    if (state.currentView === 'chats') {
+      renderDirectThreads();
     }
-    // Se a conversa está aberta na tela, marca como lida no servidor silenciosamente
-    if (state.currentView === 'direct-chat' && state.student && msg.senderId !== state.student.id) {
-      api(
-        `/chats/${encodeURIComponent(msg.threadId)}?studentId=${encodeURIComponent(state.student.id)}`
-      )
-        .then(() => refreshDirectThreads())
-        .catch(() => {});
+    return true;
+  }
+
+  socket.on('dm:new_message', (msg) => {
+    if (!state.student || !msg) return;
+    const isIncoming = msg.senderId !== state.student.id;
+    const isViewingSameThread =
+      state.currentView === 'direct-chat' &&
+      state.activeDirectThread &&
+      state.activeDirectThread.id === msg.threadId;
+
+    if (state.activeDirectThread && state.activeDirectThread.id === msg.threadId) {
+      const inserted = reconcileDirectMessage(msg);
+      if (isViewingSameThread && isIncoming) {
+        if (document.visibilityState === 'visible') {
+          socket.emit('dm:read', { threadId: msg.threadId, studentId: state.student.id });
+        }
+        updateDirectThreadPreviewInMemory(msg.threadId, msg, { incrementUnread: false });
+      } else if (inserted && !isIncoming) {
+        updateDirectThreadPreviewInMemory(msg.threadId, msg, { incrementUnread: false });
+      }
+      if (isViewingSameThread) return;
+    }
+
+    const foundInInbox = updateDirectThreadPreviewInMemory(msg.threadId, msg, {
+      incrementUnread: isIncoming,
+    });
+    if (!foundInInbox) {
+      refreshDirectThreads();
+    }
+
+    if (isIncoming && !isViewingSameThread) {
+      const handle = formatSenderHandle(msg);
+      showToast(`${msg.senderName} (${handle}): "${msg.content.slice(0, 48)}"`, {
+        onClick: () => openDirectThreadById(msg.threadId),
+      });
     }
   });
 
-  socket.on('dm:typing', ({ threadId, studentId, studentName, isTyping }) => {
+  socket.on('dm:messages_read', ({ threadId, readerId, readAt }) => {
+    if (!state.student || !threadId || readerId === state.student.id) return;
+    if (!state.activeDirectThread || state.activeDirectThread.id !== threadId) return;
+    for (const m of state.activeDirectThread.messages) {
+      if (m.senderId === state.student.id && !m.readAt) {
+        m.readAt = readAt || Date.now();
+        updateDirectBubbleStatusUI(m);
+      }
+    }
+  });
+
+  socket.on('dm:typing', ({ threadId, studentId, studentName, studentUsername, isTyping }) => {
     if (!state.activeDirectThread || state.activeDirectThread.id !== threadId) return;
     if (!state.student || studentId === state.student.id) return;
-    el('dm-typing').textContent = isTyping
-      ? `${studentName} (${studentId}) está escrevendo...`
-      : '';
+    const tag = studentUsername ? `@${studentUsername}` : studentId;
+    el('dm-typing').textContent = isTyping ? `${studentName} (${tag}) está escrevendo...` : '';
+    clearTimeout(state.dmPeerTypingClearTimer);
+    if (isTyping) {
+      state.dmPeerTypingClearTimer = setTimeout(() => {
+        el('dm-typing').textContent = '';
+      }, 3800);
+    }
   });
 
   socket.on('dm:inbox_updated', ({ threadId, message }) => {
-    if (!state.student) return;
-    refreshDirectThreads();
-    const isIncoming = message && message.senderId !== state.student.id;
+    if (!state.student || !message) return;
     const isViewingSameThread =
       state.currentView === 'direct-chat' &&
       state.activeDirectThread &&
       state.activeDirectThread.id === threadId;
-    if (isIncoming && !isViewingSameThread) {
-      showToast(`Nova mensagem de ${message.senderName}: "${message.content.slice(0, 48)}"`);
+
+    // Rede de segurança dupla: se dm:new_message não entregou por corrida de join, aplica aqui!
+    if (isViewingSameThread) {
+      const inserted = reconcileDirectMessage(message);
+      if (inserted && message.senderId !== state.student.id) {
+        socket.emit('dm:read', { threadId, studentId: state.student.id });
+      }
+      updateDirectThreadPreviewInMemory(threadId, message, { incrementUnread: false });
+      return;
+    }
+
+    const known = state.directThreads.some((t) => t.id === threadId);
+    if (!known) {
+      refreshDirectThreads();
     }
   });
 
@@ -353,15 +741,16 @@
       return;
     }
 
+    const myHandle = getHandle(state.student);
     el('header-coin-count').textContent = state.student.coins;
-    el('header-student-id').textContent = state.student.id;
-    el('rooms-my-id').textContent = state.student.id;
+    el('header-student-id').textContent = myHandle;
+    el('rooms-my-id').textContent = myHandle;
 
     // Sidebar Desktop
     el('side-avatar').textContent = getInitials(state.student.name);
     el('side-name').textContent = state.student.name;
     el('side-grade').textContent = state.student.grade;
-    el('side-student-id').textContent = state.student.id;
+    el('side-student-id').textContent = myHandle;
     el('side-coins').textContent = state.student.coins;
 
     updateActiveRoomIndicators();
@@ -378,7 +767,7 @@
     el('active-room-banner').classList.toggle('hidden', !showBanner);
     if (running) {
       el('banner-room-label').textContent = `${running.id} ao vivo · ${subjectLabel(running.subject)}`;
-      el('banner-room-sub').textContent = `Aprendiz ${running.aprendiz.id} ↔ Tutor ${running.tutor.id}`;
+      el('banner-room-sub').textContent = `Aprendiz ${getHandle(running.aprendiz)} ↔ Tutor ${getHandle(running.tutor)}`;
       el('active-room-banner').dataset.roomId = running.id;
     }
   }
@@ -412,7 +801,10 @@
     state.currentView = viewName;
 
     el('view-auth').classList.toggle('hidden', Boolean(state.student));
-    if (!state.student) return;
+    if (!state.student) {
+      scheduleActiveChatSync();
+      return;
+    }
 
     el('view-mural').classList.toggle('hidden', viewName !== 'mural');
     el('view-network').classList.toggle('hidden', viewName !== 'network');
@@ -435,6 +827,8 @@
 
     updateActiveRoomIndicators();
     updateDmAndSavedBadges();
+    updateConnectionStatusUI();
+    scheduleActiveChatSync();
 
     if (viewName === 'mural') loadDoubts();
     if (viewName === 'network') loadDirectoryStudents();
@@ -462,17 +856,30 @@
     if (!state.student) return;
     try {
       const { student } = await api(`/students/${encodeURIComponent(state.student.id)}`);
-      state.student = student;
+      state.student = { ...state.student, ...student };
       updateStudentShellUI();
     } catch (_) {
       // silencioso
     }
   }
 
-  async function loginWithStudent(student) {
+  async function loginWithStudent(student, token) {
     state.student = student;
+    if (token) {
+      state.authToken = token;
+      localStorage.setItem(STORAGE_TOKEN_KEY, token);
+    }
     localStorage.setItem(STORAGE_STUDENT_KEY, student.id);
-    socket.emit('student:identify', { studentId: student.id });
+
+    if (socket.connected) {
+      socket.emit('student:identify', {
+        studentId: student.id,
+        token: state.authToken || undefined,
+      });
+    } else {
+      socket.connect();
+    }
+
     updateStudentShellUI();
     await Promise.all([
       loadDoubts(),
@@ -482,6 +889,32 @@
       refreshDirectThreads(),
     ]);
     switchView('mural');
+  }
+
+  function showAuthSubForm(mode) {
+    document.querySelectorAll('[data-auth-tab]').forEach((t) =>
+      t.classList.toggle('active', t.dataset.authTab === (mode === 'claim' ? 'login' : mode))
+    );
+    el('form-register').classList.toggle('hidden', mode !== 'register');
+    el('form-login').classList.toggle('hidden', mode !== 'login');
+    el('form-claim-legacy').classList.toggle('hidden', mode !== 'claim');
+  }
+
+  function openClaimLegacyForm(legacyStudent = null) {
+    showAuthSubForm('claim');
+    if (legacyStudent) {
+      el('claim-student-id').value = legacyStudent.id || '';
+      el('claim-username').value = sanitizeHandleTyping(legacyStudent.username || suggestHandleClient(legacyStudent.name || ''));
+      el('claim-legacy-desc').textContent = `Olá, ${legacyStudent.name}! Vincule seu e-mail, escolha seu @usuário e defina uma senha para proteger a conta ${legacyStudent.id} e manter todas as suas moedas e conversas.`;
+      el('claim-username').dispatchEvent(new Event('input'));
+    } else {
+      el('claim-legacy-desc').textContent =
+        'Vincule seu e-mail, escolha seu @usuário e crie uma senha mantendo todas as suas moedas, salas e conversas!';
+    }
+    setTimeout(() => {
+      if (!el('claim-student-id').value) el('claim-student-id').focus();
+      else el('claim-email').focus();
+    }, 60);
   }
 
   /* ========================================================================
@@ -529,7 +962,7 @@
       );
     }
 
-    const q = state.searchQuery.trim().toLowerCase();
+    const q = state.searchQuery.trim().toLowerCase().replace(/^@+/, '');
     if (q) {
       filtered = filtered.filter(
         (d) =>
@@ -537,6 +970,7 @@
           d.topic.toLowerCase().includes(q) ||
           d.description.toLowerCase().includes(q) ||
           d.studentName.toLowerCase().includes(q) ||
+          String(d.studentUsername || '').toLowerCase().includes(q) ||
           d.studentId.toLowerCase().includes(q)
       );
     }
@@ -556,11 +990,11 @@
     container.innerHTML = filtered
       .map((d) => {
         const isMine = d.studentId === state.student.id;
-        const isRecommended =
-          !isMine && state.student.teachSubjects.includes(d.subject);
+        const isRecommended = !isMine && state.student.teachSubjects.includes(d.subject);
         const pillClass = d.subject === 'PORTUGUES' ? 'subject-pill portugues' : 'subject-pill';
         const ratingBadge = d.studentRating ? ` · ★ ${d.studentRating}` : '';
         const initials = getInitials(d.studentName);
+        const authorHandle = d.studentHandle || (d.studentUsername ? `@${d.studentUsername}` : d.studentId);
 
         const fitBadge = isRecommended
           ? `<span class="match-fit-tag">Combina com você</span>`
@@ -595,7 +1029,7 @@
                 <div class="doubt-author-info">
                   <div class="doubt-author-name-row">
                     <strong>${escapeHtml(d.studentName)}</strong>
-                    <span class="id-tag">${escapeHtml(d.studentId)}</span>
+                    <span class="handle-pill">${escapeHtml(authorHandle)}</span>
                   </div>
                   <span class="doubt-author-sub">${escapeHtml(d.studentGrade)}${ratingBadge}</span>
                 </div>
@@ -667,8 +1101,8 @@
 
             <div class="room-card-footer">
               <div class="doubt-meta room-participants-meta">
-                <span>Aprendiz: <strong>${escapeHtml(r.aprendiz.name)}</strong> (${escapeHtml(r.aprendiz.id)})</span>
-                <span>Tutor: <strong>${escapeHtml(r.tutor.name)}</strong> (${escapeHtml(r.tutor.id)})</span>
+                <span>Aprendiz: <strong>${escapeHtml(r.aprendiz.name)}</strong> (${escapeHtml(getHandle(r.aprendiz))})</span>
+                <span>Tutor: <strong>${escapeHtml(r.tutor.name)}</strong> (${escapeHtml(getHandle(r.tutor))})</span>
               </div>
 
               <div class="room-card-actions">
@@ -688,14 +1122,30 @@
   }
 
   function joinRoomSocket(roomId) {
-    if (!state.student) return;
-    socket.emit('room:join', { roomId, studentId: state.student.id }, (resp) => {
-      if (resp && resp.ok) {
-        state.onlineRoomPeers = resp.onlineStudentIds || [];
-        if (resp.serverTime) {
-          state.serverClockOffsetMs = resp.serverTime - Date.now();
+    if (!state.student || !roomId) return;
+    const afterId =
+      state.activeRoom && state.activeRoom.id === roomId
+        ? getMaxConfirmedMessageId(state.activeRoom.messages)
+        : 0;
+
+    socket.emit('room:join', { roomId, studentId: state.student.id, afterId }, (resp) => {
+      if (!resp || !resp.ok) return;
+      if (!state.activeRoom || state.activeRoom.id !== roomId) return;
+
+      state.onlineRoomPeers = resp.onlineStudentIds || [];
+      if (resp.serverTime) {
+        state.serverClockOffsetMs = resp.serverTime - Date.now();
+      }
+      updateRoomPresenceDots();
+
+      if (Array.isArray(resp.messages) && resp.messages.length > 0) {
+        for (const msg of resp.messages) {
+          reconcileRoomMessage(msg);
         }
-        updateRoomPresenceDots();
+      }
+      if (resp.status && resp.status !== state.activeRoom.status) {
+        state.activeRoom.status = resp.status;
+        renderChatRoomState();
       }
     });
   }
@@ -783,9 +1233,9 @@
       room.subject === 'PORTUGUES' ? 'subject-pill portugues' : 'subject-pill';
 
     el('chat-aprendiz-name').textContent = room.aprendiz.name;
-    el('chat-aprendiz-id').textContent = room.aprendiz.id;
+    el('chat-aprendiz-id').textContent = getHandle(room.aprendiz);
     el('chat-tutor-name').textContent = room.tutor.name;
-    el('chat-tutor-id').textContent = room.tutor.id;
+    el('chat-tutor-id').textContent = getHandle(room.tutor);
 
     el('chat-doubt-title').textContent = `${room.topic} — ${room.title}`;
     el('chat-doubt-desc').textContent = room.description;
@@ -801,7 +1251,7 @@
     el('btn-send-msg').disabled = isCompleted;
     el('input-chat-msg').placeholder = isCompleted
       ? 'Tutoria finalizada.'
-      : `Escreva como ${state.student.name} (${state.student.id})...`;
+      : `Escreva como ${state.student.name} (${getHandle(state.student)})...`;
 
     const helpers = CHAT_HELPERS[room.subject] || [];
     const helpersWrap = el('chat-quick-helpers');
@@ -814,36 +1264,214 @@
 
     const msgContainer = el('chat-messages');
     msgContainer.innerHTML = '';
+    el('btn-room-scroll-bottom').classList.add('hidden');
     for (const msg of room.messages) {
       appendMessageBubble(msg);
     }
-    scrollChatToBottom();
+    scrollChatToBottom(true);
     updateRoomPresenceDots();
     startRoomCountdown();
+  }
+
+  function buildRoomMetaHtml(msg) {
+    const roleLabel = msg.senderRole === 'TUTOR' ? 'Tutor' : 'Aprendiz';
+    const handle = formatSenderHandle(msg);
+    const isMine = state.student && msg.senderId === state.student.id;
+    let statusHtml = '';
+    if (isMine) {
+      if (msg._status === 'sending') {
+        statusHtml = '<span class="msg-status">enviando...</span>';
+      } else if (msg._status === 'failed') {
+        statusHtml = `<button type="button" class="msg-retry-btn" data-retry-room-msg="${escapeHtml(msg.clientMsgId)}">Falhou · Tentar novamente</button>`;
+      } else {
+        statusHtml = '<span class="msg-status" title="Enviada">✓</span>';
+      }
+    }
+    return `${escapeHtml(msg.senderName)} (${escapeHtml(handle)} · ${roleLabel}) · ${formatClockTime(msg.createdAt)} ${statusHtml}`;
   }
 
   function appendMessageBubble(msg) {
     const container = el('chat-messages');
     const row = document.createElement('div');
+    if (msg.id) row.dataset.msgId = String(msg.id);
+    if (msg.clientMsgId) row.dataset.clientMsgId = String(msg.clientMsgId);
 
     if (msg.senderRole === 'SYSTEM') {
       row.className = 'msg-row system';
       row.innerHTML = `<div class="msg-bubble">${escapeHtml(msg.content)}</div>`;
     } else {
       const isMine = state.student && msg.senderId === state.student.id;
-      row.className = `msg-row ${isMine ? 'mine' : 'theirs'}`;
-      const roleLabel = msg.senderRole === 'TUTOR' ? 'Tutor' : 'Aprendiz';
+      const statusCls = msg._status === 'sending' ? ' pending' : msg._status === 'failed' ? ' failed' : '';
+      row.className = `msg-row ${isMine ? 'mine' : 'theirs'}${statusCls}`;
       row.innerHTML = `
         <div class="msg-bubble">${escapeHtml(msg.content)}</div>
-        <span class="msg-meta">${escapeHtml(msg.senderName)} (${escapeHtml(msg.senderId)} · ${roleLabel}) · ${formatClockTime(msg.createdAt)}</span>
+        <span class="msg-meta">${buildRoomMetaHtml(msg)}</span>
       `;
     }
     container.appendChild(row);
+    return row;
   }
 
-  function scrollChatToBottom() {
+  function updateRoomBubbleElement(row, msg) {
+    if (!row) return;
+    if (msg.id) row.dataset.msgId = String(msg.id);
+    const isMine = state.student && msg.senderId === state.student.id;
+    const statusCls = msg._status === 'sending' ? ' pending' : msg._status === 'failed' ? ' failed' : '';
+    row.className = `msg-row ${isMine ? 'mine' : 'theirs'}${statusCls}`;
+    const meta = row.querySelector('.msg-meta');
+    if (meta) meta.innerHTML = buildRoomMetaHtml(msg);
+  }
+
+  function reconcileRoomMessage(incomingMsg) {
+    if (!state.activeRoom || !incomingMsg) return false;
     const container = el('chat-messages');
-    container.scrollTop = container.scrollHeight;
+    const list = state.activeRoom.messages;
+
+    // 1. Já existe pelo ID confirmado?
+    if (incomingMsg.id && list.some((m) => m.id === incomingMsg.id)) {
+      return false;
+    }
+
+    // 2. Corresponde a uma mensagem otimista enviada pelo próprio usuário?
+    if (incomingMsg.clientMsgId) {
+      const existingIdx = list.findIndex((m) => m.clientMsgId === incomingMsg.clientMsgId);
+      if (existingIdx !== -1) {
+        const merged = { ...incomingMsg, _status: 'sent' };
+        list[existingIdx] = merged;
+        const row = container.querySelector(
+          `[data-client-msg-id="${CSS.escape(incomingMsg.clientMsgId)}"]`
+        );
+        if (row) {
+          updateRoomBubbleElement(row, merged);
+        }
+        return false;
+      }
+    }
+
+    // 3. Mensagem nova recebida!
+    const wasNearBottom = isNearBottom(container);
+    const cleanMsg = { ...incomingMsg, _status: 'sent' };
+    list.push(cleanMsg);
+    appendMessageBubble(cleanMsg);
+
+    const isMine = state.student && cleanMsg.senderId === state.student.id;
+    if (isMine || wasNearBottom) {
+      scrollChatToBottom(false);
+    } else {
+      el('btn-room-scroll-bottom').classList.remove('hidden');
+    }
+    return true;
+  }
+
+  async function dispatchRoomMessage(roomId, content, clientMsgId) {
+    const payload = {
+      roomId,
+      studentId: state.student.id,
+      content,
+      clientMsgId,
+    };
+
+    const sendViaHttp = async () => {
+      const res = await api(`/rooms/${encodeURIComponent(roomId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          senderId: state.student.id,
+          content,
+          clientMsgId,
+        }),
+      });
+      if (res && res.message) {
+        reconcileRoomMessage(res.message);
+      }
+    };
+
+    if (!socket.connected) {
+      await sendViaHttp();
+      return;
+    }
+
+    return new Promise((resolve, reject) => {
+      socket.timeout(3500).emit('room:message', payload, async (timeoutErr, ack) => {
+        if (timeoutErr) {
+          // Fallback automático para HTTP com o mesmo clientMsgId (sem duplicar!)
+          try {
+            await sendViaHttp();
+            resolve();
+          } catch (httpErr) {
+            reject(httpErr);
+          }
+          return;
+        }
+        if (ack && ack.error) {
+          reject(new Error(ack.error));
+          return;
+        }
+        if (ack && ack.message) {
+          reconcileRoomMessage(ack.message);
+        }
+        resolve();
+      });
+    });
+  }
+
+  async function sendRoomMessageFlow(content, existingClientMsgId = null) {
+    if (!state.activeRoom || !state.student) return;
+    const roomId = state.activeRoom.id;
+    const clientMsgId = existingClientMsgId || makeClientMsgId();
+    const myRole = state.activeRoom.aprendiz.id === state.student.id ? 'APRENDIZ' : 'TUTOR';
+
+    if (!existingClientMsgId) {
+      const optimisticMsg = {
+        id: null,
+        clientMsgId,
+        roomId,
+        senderId: state.student.id,
+        senderName: state.student.name,
+        senderUsername: state.student.username || '',
+        senderHandle: getHandle(state.student),
+        senderRole: myRole,
+        content,
+        createdAt: Date.now(),
+        _status: 'sending',
+      };
+      state.activeRoom.messages.push(optimisticMsg);
+      appendMessageBubble(optimisticMsg);
+      scrollChatToBottom(false);
+    } else {
+      const target = state.activeRoom.messages.find((m) => m.clientMsgId === clientMsgId);
+      if (target) {
+        target._status = 'sending';
+        const row = el('chat-messages').querySelector(
+          `[data-client-msg-id="${CSS.escape(clientMsgId)}"]`
+        );
+        updateRoomBubbleElement(row, target);
+      }
+    }
+
+    try {
+      await dispatchRoomMessage(roomId, content, clientMsgId);
+    } catch (err) {
+      const target = state.activeRoom?.messages?.find((m) => m.clientMsgId === clientMsgId);
+      if (target) {
+        target._status = 'failed';
+        const row = el('chat-messages').querySelector(
+          `[data-client-msg-id="${CSS.escape(clientMsgId)}"]`
+        );
+        updateRoomBubbleElement(row, target);
+      }
+      showToast(err.message || 'Não foi possível enviar. Toque para tentar novamente.');
+    }
+  }
+
+  function scrollChatToBottom(instant = false) {
+    const container = el('chat-messages');
+    if (!container) return;
+    if (instant) {
+      container.scrollTop = container.scrollHeight;
+    } else {
+      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+    }
+    el('btn-room-scroll-bottom')?.classList.add('hidden');
   }
 
   /* ========================================================================
@@ -931,7 +1559,7 @@
           state.activeDirectThread.peer.isSaved = true;
           syncDmHeaderSaveBtn();
         }
-        showToast(`${target?.name || cleanTarget} salvo(a) na sua Rede de Estudos!`);
+        showToast(`${target?.name || cleanTarget} (${getHandle(target)}) salvo na sua Rede!`);
       }
 
       updateDmAndSavedBadges();
@@ -994,7 +1622,7 @@
             ${
               state.networkFilter === 'SAVED'
                 ? 'Salve alunos ou tutores clicando em "Salvar" para acompanhá-los por aqui.'
-                : 'Tente buscar por outro nome, código ALU-XXXX ou alterne os filtros de matéria acima.'
+                : 'Tente buscar por outro @usuário, nome ou alterne os filtros de matéria acima.'
             }
           </span>
         </div>
@@ -1005,6 +1633,7 @@
     container.innerHTML = filtered
       .map((st) => {
         const initials = getInitials(st.name);
+        const handle = getHandle(st);
         const ratingLabel = st.avgRating ? `★ ${st.avgRating}` : 'Novo na rede';
         const taughtLabel =
           st.sessionsTaught === 1 ? '1 tutoria dada' : `${st.sessionsTaught} tutorias dadas`;
@@ -1025,7 +1654,7 @@
                 <div style="min-width: 0; flex: 1;">
                   <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                     <strong style="font-size: 1rem;">${escapeHtml(st.name)}</strong>
-                    <span class="id-tag" data-copy-id="${escapeHtml(st.id)}" style="cursor: pointer;" title="Copiar ID">${escapeHtml(st.id)}</span>
+                    <span class="handle-pill" data-copy-handle="${escapeHtml(handle)}" style="cursor: pointer;" title="Copiar @usuário">${escapeHtml(handle)}</span>
                   </div>
                   <div style="font-size: 0.8rem; color: var(--aj-muted); margin-top: 2px;">
                     ${escapeHtml(st.grade)} · <strong>${escapeHtml(ratingLabel)}</strong> · ${escapeHtml(taughtLabel)}
@@ -1066,7 +1695,7 @@
   }
 
   /* ========================================================================
-     CONVERSAS DIRETAS (HISTÓRICO DE PESSOAS + CHAT DIRETO 1-A-1)
+     CONVERSAS DIRETAS (HISTÓRICO DE PESSOAS + CHAT DIRETO 1-A-1 FLUIDO)
      ======================================================================== */
   async function refreshDirectThreads() {
     if (!state.student) return;
@@ -1101,10 +1730,7 @@
     strip.innerHTML = state.savedConnections
       .map((st) => {
         const initials = getInitials(st.name);
-        const subjSummary =
-          st.teachSubjects && st.teachSubjects.length > 0
-            ? `Tutor · ${st.teachSubjects.map(subjectLabel).join(' / ')}`
-            : st.grade;
+        const handle = getHandle(st);
         return `
           <button type="button" class="saved-contact-pill" data-start-dm="${escapeHtml(st.id)}">
             <span class="avatar-presence-wrap">
@@ -1113,7 +1739,7 @@
             </span>
             <span style="min-width: 0;">
               <strong style="display: block; font-size: 0.84rem; line-height: 1.2;">${escapeHtml(st.name)}</strong>
-              <span style="display: block; font-size: 0.71rem; color: var(--aj-muted);">${escapeHtml(subjSummary)}</span>
+              <span style="display: block; font-size: 0.72rem; color: var(--aj-primary); font-weight: 700;">${escapeHtml(handle)}</span>
             </span>
           </button>
         `;
@@ -1130,7 +1756,7 @@
         <div class="empty-state-card">
           <strong style="font-size: 1.02rem;">Você ainda não iniciou conversas diretas</strong>
           <span class="section-subtitle">
-            Pesquise alunos e tutores na <strong>Rede de Estudos</strong> para salvar contatos e conversar sobre as matérias!
+            Pesquise alunos e tutores na <strong>Rede de Estudos</strong> pelo @usuário para salvar contatos e conversar!
           </span>
           <button type="button" class="btn btn-primary btn-sm" data-open-network-cta="1" style="margin-top: 6px;">
             Explorar Rede de Estudos
@@ -1142,8 +1768,9 @@
 
     container.innerHTML = state.directThreads
       .map((t) => {
-        const peer = t.peer || { id: 'ALU-0000', name: 'Estudante', grade: '', teachSubjects: [] };
+        const peer = t.peer || { id: 'ALU-0000', name: 'Estudante', username: '', grade: '', teachSubjects: [] };
         const initials = getInitials(peer.name);
+        const handle = getHandle(peer);
         const hasUnread = t.unreadCount > 0;
         const timeStr = t.lastMessageAt
           ? formatRelativeTime(new Date(t.lastMessageAt).toISOString())
@@ -1172,7 +1799,7 @@
                 <div style="min-width: 0; flex: 1;">
                   <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                     <strong style="font-size: 0.98rem;">${escapeHtml(peer.name)}</strong>
-                    <span class="id-tag">${escapeHtml(peer.id)}</span>
+                    <span class="handle-pill">${escapeHtml(handle)}</span>
                     ${savedPill}
                   </div>
                   <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 4px;">
@@ -1194,11 +1821,40 @@
       .join('');
   }
 
+  function applyDmReadReceiptUpTo(threadId, maxReadId) {
+    if (!state.student || !state.activeDirectThread || state.activeDirectThread.id !== threadId) return;
+    const limit = Number(maxReadId || 0);
+    if (limit <= 0) return;
+    for (const m of state.activeDirectThread.messages) {
+      if (m.senderId === state.student.id && m.id && m.id <= limit && !m.readAt) {
+        m.readAt = Date.now();
+        updateDirectBubbleStatusUI(m);
+      }
+    }
+  }
+
   function joinDirectThreadSocket(threadId) {
     if (!state.student || !threadId) return;
-    socket.emit('dm:join', { threadId, studentId: state.student.id }, (resp) => {
-      if (resp && resp.ok && resp.thread?.peer) {
-        el('dm-peer-dot').classList.toggle('online', Boolean(resp.thread.peer.isOnline));
+    const afterId =
+      state.activeDirectThread && state.activeDirectThread.id === threadId
+        ? getMaxConfirmedMessageId(state.activeDirectThread.messages)
+        : 0;
+
+    socket.emit('dm:join', { threadId, studentId: state.student.id, afterId }, (resp) => {
+      if (!resp || !resp.ok) return;
+      if (!state.activeDirectThread || state.activeDirectThread.id !== threadId) return;
+
+      if (typeof resp.peerOnline === 'boolean' && state.activeDirectThread.peer) {
+        state.activeDirectThread.peer.isOnline = resp.peerOnline;
+        el('dm-peer-dot').classList.toggle('online', resp.peerOnline);
+      }
+      if (Array.isArray(resp.messages) && resp.messages.length > 0) {
+        for (const msg of resp.messages) {
+          reconcileDirectMessage(msg);
+        }
+      }
+      if (resp.peerReadUpToId) {
+        applyDmReadReceiptUpTo(threadId, resp.peerReadUpToId);
       }
     });
   }
@@ -1259,9 +1915,10 @@
     if (!thread || !thread.peer) return;
 
     const peer = thread.peer;
+    const peerHandle = getHandle(peer);
     el('dm-peer-avatar').textContent = getInitials(peer.name);
     el('dm-peer-name').textContent = peer.name;
-    el('dm-peer-id').textContent = peer.id;
+    el('dm-peer-id').textContent = peerHandle;
     el('dm-peer-dot').classList.toggle('online', Boolean(peer.isOnline));
 
     const teachInfo =
@@ -1280,40 +1937,215 @@
 
     const msgContainer = el('dm-messages');
     msgContainer.innerHTML = '';
+    el('btn-dm-scroll-bottom').classList.add('hidden');
     if (!thread.messages || thread.messages.length === 0) {
       const emptyRow = document.createElement('div');
       emptyRow.className = 'msg-row system';
-      emptyRow.innerHTML = `<div class="msg-bubble">Inicie sua conversa de estudos com ${escapeHtml(peer.name)} (${escapeHtml(peer.id)}).</div>`;
+      emptyRow.innerHTML = `<div class="msg-bubble">Inicie sua conversa de estudos com ${escapeHtml(peer.name)} (${escapeHtml(peerHandle)}).</div>`;
       msgContainer.appendChild(emptyRow);
     } else {
       for (const m of thread.messages) {
         appendDirectMessageBubble(m);
       }
     }
-    scrollDmToBottom();
+    scrollDmToBottom(true);
+  }
+
+  function buildDmMetaHtml(msg) {
+    const isMine = state.student && msg.senderId === state.student.id;
+    const handle = formatSenderHandle(msg);
+    let statusHtml = '';
+    if (isMine) {
+      if (msg._status === 'sending') {
+        statusHtml = '<span class="msg-status">enviando...</span>';
+      } else if (msg._status === 'failed') {
+        statusHtml = `<button type="button" class="msg-retry-btn" data-retry-dm-msg="${escapeHtml(msg.clientMsgId)}">Falhou · Tentar novamente</button>`;
+      } else if (msg.readAt) {
+        statusHtml = '<span class="msg-status read" title="Lida">✓✓</span>';
+      } else {
+        statusHtml = '<span class="msg-status" title="Entregue">✓</span>';
+      }
+    }
+    return `${escapeHtml(msg.senderName)} (${escapeHtml(handle)}) · ${formatClockTime(msg.createdAt)} ${statusHtml}`;
   }
 
   function appendDirectMessageBubble(msg) {
     const container = el('dm-messages');
-    // Remove o aviso inicial vazio se existir
     const systemHint = container.querySelector('.msg-row.system');
-    if (systemHint && state.activeDirectThread?.messages?.length === 1) {
-      systemHint.remove();
-    }
+    if (systemHint) systemHint.remove();
 
     const isMine = state.student && msg.senderId === state.student.id;
+    const statusCls = msg._status === 'sending' ? ' pending' : msg._status === 'failed' ? ' failed' : '';
     const row = document.createElement('div');
-    row.className = `msg-row ${isMine ? 'mine' : 'theirs'}`;
+    row.className = `msg-row ${isMine ? 'mine' : 'theirs'}${statusCls}`;
+    if (msg.id) row.dataset.msgId = String(msg.id);
+    if (msg.clientMsgId) row.dataset.clientMsgId = String(msg.clientMsgId);
     row.innerHTML = `
       <div class="msg-bubble">${escapeHtml(msg.content)}</div>
-      <span class="msg-meta">${escapeHtml(msg.senderName)} (${escapeHtml(msg.senderId)}) · ${formatClockTime(msg.createdAt)}</span>
+      <span class="msg-meta">${buildDmMetaHtml(msg)}</span>
     `;
     container.appendChild(row);
+    return row;
   }
 
-  function scrollDmToBottom() {
+  function updateDirectBubbleElement(row, msg) {
+    if (!row) return;
+    if (msg.id) row.dataset.msgId = String(msg.id);
+    const isMine = state.student && msg.senderId === state.student.id;
+    const statusCls = msg._status === 'sending' ? ' pending' : msg._status === 'failed' ? ' failed' : '';
+    row.className = `msg-row ${isMine ? 'mine' : 'theirs'}${statusCls}`;
+    const meta = row.querySelector('.msg-meta');
+    if (meta) meta.innerHTML = buildDmMetaHtml(msg);
+  }
+
+  function updateDirectBubbleStatusUI(msg) {
     const container = el('dm-messages');
-    container.scrollTop = container.scrollHeight;
+    if (!container) return;
+    const row =
+      (msg.id && container.querySelector(`[data-msg-id="${msg.id}"]`)) ||
+      (msg.clientMsgId &&
+        container.querySelector(`[data-client-msg-id="${CSS.escape(msg.clientMsgId)}"]`));
+    if (row) updateDirectBubbleElement(row, msg);
+  }
+
+  function reconcileDirectMessage(incomingMsg) {
+    if (!state.activeDirectThread || !incomingMsg) return false;
+    const container = el('dm-messages');
+    const list = state.activeDirectThread.messages;
+
+    if (incomingMsg.id && list.some((m) => m.id === incomingMsg.id)) {
+      return false;
+    }
+
+    if (incomingMsg.clientMsgId) {
+      const idx = list.findIndex((m) => m.clientMsgId === incomingMsg.clientMsgId);
+      if (idx !== -1) {
+        const merged = { ...incomingMsg, _status: 'sent' };
+        list[idx] = merged;
+        const row = container.querySelector(
+          `[data-client-msg-id="${CSS.escape(incomingMsg.clientMsgId)}"]`
+        );
+        if (row) updateDirectBubbleElement(row, merged);
+        return false;
+      }
+    }
+
+    const wasNearBottom = isNearBottom(container);
+    const cleanMsg = { ...incomingMsg, _status: 'sent' };
+    list.push(cleanMsg);
+    appendDirectMessageBubble(cleanMsg);
+
+    const isMine = state.student && cleanMsg.senderId === state.student.id;
+    if (isMine || wasNearBottom) {
+      scrollDmToBottom(false);
+    } else {
+      el('btn-dm-scroll-bottom').classList.remove('hidden');
+    }
+    return true;
+  }
+
+  async function dispatchDirectMessage(threadId, content, clientMsgId) {
+    const payload = {
+      threadId,
+      studentId: state.student.id,
+      content,
+      clientMsgId,
+    };
+
+    const sendViaHttp = async () => {
+      const res = await api(`/chats/${encodeURIComponent(threadId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          senderId: state.student.id,
+          content,
+          clientMsgId,
+        }),
+      });
+      if (res && res.message) {
+        reconcileDirectMessage(res.message);
+      }
+    };
+
+    if (!socket.connected) {
+      await sendViaHttp();
+      return;
+    }
+
+    return new Promise((resolve, reject) => {
+      socket.timeout(3500).emit('dm:message', payload, async (timeoutErr, ack) => {
+        if (timeoutErr) {
+          try {
+            await sendViaHttp();
+            resolve();
+          } catch (httpErr) {
+            reject(httpErr);
+          }
+          return;
+        }
+        if (ack && ack.error) {
+          reject(new Error(ack.error));
+          return;
+        }
+        if (ack && ack.message) {
+          reconcileDirectMessage(ack.message);
+        }
+        resolve();
+      });
+    });
+  }
+
+  async function sendDirectMessageFlow(content, existingClientMsgId = null) {
+    if (!state.activeDirectThread || !state.student) return;
+    const threadId = state.activeDirectThread.id;
+    const clientMsgId = existingClientMsgId || makeClientMsgId();
+
+    if (!existingClientMsgId) {
+      const optimisticMsg = {
+        id: null,
+        clientMsgId,
+        threadId,
+        senderId: state.student.id,
+        senderName: state.student.name,
+        senderUsername: state.student.username || '',
+        senderHandle: getHandle(state.student),
+        content,
+        readAt: null,
+        createdAt: Date.now(),
+        _status: 'sending',
+      };
+      state.activeDirectThread.messages.push(optimisticMsg);
+      appendDirectMessageBubble(optimisticMsg);
+      scrollDmToBottom(false);
+      updateDirectThreadPreviewInMemory(threadId, optimisticMsg, { incrementUnread: false });
+    } else {
+      const target = state.activeDirectThread.messages.find((m) => m.clientMsgId === clientMsgId);
+      if (target) {
+        target._status = 'sending';
+        updateDirectBubbleStatusUI(target);
+      }
+    }
+
+    try {
+      await dispatchDirectMessage(threadId, content, clientMsgId);
+    } catch (err) {
+      const target = state.activeDirectThread?.messages?.find((m) => m.clientMsgId === clientMsgId);
+      if (target) {
+        target._status = 'failed';
+        updateDirectBubbleStatusUI(target);
+      }
+      showToast(err.message || 'Não foi possível enviar. Toque para tentar novamente.');
+    }
+  }
+
+  function scrollDmToBottom(instant = false) {
+    const container = el('dm-messages');
+    if (!container) return;
+    if (instant) {
+      container.scrollTop = container.scrollHeight;
+    } else {
+      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+    }
+    el('btn-dm-scroll-bottom')?.classList.add('hidden');
   }
 
   /* ========================================================================
@@ -1325,19 +2157,32 @@
       const { student, transactions } = await api(
         `/students/${encodeURIComponent(state.student.id)}/transactions`
       );
-      state.student = student;
+      state.student = { ...state.student, ...student };
       updateStudentShellUI();
 
-      el('prof-avatar').textContent = getInitials(student.name);
-      el('prof-name').textContent = student.name;
-      el('prof-grade').textContent = student.grade;
-      el('btn-copy-my-id').textContent = `${student.id} · copiar`;
-      el('prof-coins').textContent = student.coins;
-      el('prof-taught').textContent = student.sessionsTaught;
-      el('prof-rating').textContent = student.avgRating ? `${student.avgRating} ★` : 'Novo';
+      const myHandle = getHandle(state.student);
+      el('prof-avatar').textContent = getInitials(state.student.name);
+      el('prof-name').textContent = state.student.name;
+      el('btn-copy-my-id').textContent = `${myHandle} · copiar`;
+      el('prof-internal-id').textContent = state.student.id;
+      el('prof-email-grade').textContent = state.student.email
+        ? `${state.student.email} · ${state.student.grade}`
+        : state.student.grade;
+      el('prof-coins').textContent = state.student.coins;
+      el('prof-taught').textContent = state.student.sessionsTaught;
+      el('prof-rating').textContent = state.student.avgRating ? `${state.student.avgRating} ★` : 'Novo';
 
-      syncSubjectButtons('#prof-teach-grid', student.teachSubjects);
-      syncSubjectButtons('#prof-learn-grid', student.learnSubjects);
+      el('prof-edit-name').value = state.student.name || '';
+      el('prof-edit-username').value = state.student.username || '';
+      el('prof-edit-email').value = state.student.email || '';
+      el('prof-edit-grade').value = state.student.grade || '3º Ano EM · ENEM';
+      el('prof-current-pwd').value = '';
+      el('prof-new-pwd').value = '';
+      el('prof-username-status').className = 'field-status available';
+      el('prof-username-status').textContent = `Seu @usuário atual: ${myHandle}`;
+
+      syncSubjectButtons('#prof-teach-grid', state.student.teachSubjects);
+      syncSubjectButtons('#prof-learn-grid', state.student.learnSubjects);
 
       const txWrap = el('transactions-list');
       txWrap.innerHTML = transactions
@@ -1378,21 +2223,19 @@
 
   function openRatingModal(room) {
     if (!state.student || !room) return;
-    const alreadyRated = (room.ratings || []).some(
-      (r) => r.fromStudentId === state.student.id
-    );
+    const alreadyRated = (room.ratings || []).some((r) => r.fromStudentId === state.student.id);
     if (alreadyRated) return;
 
     const peer = room.aprendiz.id === state.student.id ? room.tutor : room.aprendiz;
     el('rating-room-id').value = room.id;
-    el('rating-subtitle').textContent = `Sala ${room.id} · Avalie ${peer.name} (${peer.id})`;
+    el('rating-subtitle').textContent = `Sala ${room.id} · Avalie ${peer.name} (${getHandle(peer)})`;
     el('rating-comment').value = '';
     state.didacticsStars = 5;
     state.connectionStars = 5;
 
-    document.querySelectorAll('#stars-didactics [data-star], #stars-connection [data-star]').forEach((b) => {
-      b.classList.add('filled');
-    });
+    document
+      .querySelectorAll('#stars-didactics [data-star], #stars-connection [data-star]')
+      .forEach((b) => b.classList.add('filled'));
 
     el('modal-rating').classList.remove('hidden');
   }
@@ -1438,13 +2281,37 @@
     // Abas Cadastro / Login
     document.querySelectorAll('[data-auth-tab]').forEach((tab) => {
       tab.addEventListener('click', () => {
-        const mode = tab.dataset.authTab;
-        document.querySelectorAll('[data-auth-tab]').forEach((t) =>
-          t.classList.toggle('active', t === tab)
-        );
-        el('form-register').classList.toggle('hidden', mode !== 'register');
-        el('form-login').classList.toggle('hidden', mode !== 'login');
+        showAuthSubForm(tab.dataset.authTab);
       });
+    });
+
+    // Mostrar / ocultar senhas
+    document.querySelectorAll('[data-toggle-pwd]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const input = el(btn.dataset.togglePwd);
+        if (!input) return;
+        const showing = input.type === 'text';
+        input.type = showing ? 'password' : 'text';
+        btn.textContent = showing ? 'Mostrar' : 'Ocultar';
+      });
+    });
+
+    // Validação em tempo real dos campos de @usuário
+    const triggerRegUsernameCheck = attachUsernameAvailabilityCheck(
+      'reg-username',
+      'reg-username-status'
+    );
+    attachUsernameAvailabilityCheck('claim-username', 'claim-username-status');
+    attachUsernameAvailabilityCheck('prof-edit-username', 'prof-username-status', {
+      excludeSelf: true,
+    });
+
+    // Sugestão automática do @ a partir do nome durante o cadastro
+    el('reg-name').addEventListener('input', (e) => {
+      if (state.regUsernameTouched) return;
+      const suggested = suggestHandleClient(e.target.value);
+      el('reg-username').value = suggested;
+      if (triggerRegUsernameCheck) triggerRegUsernameCheck();
     });
 
     // Seleção de disciplinas
@@ -1455,46 +2322,93 @@
       });
     });
 
-    // Cadastro
+    // Cadastro com E-mail + @usuário + Senha
     el('form-register').addEventListener('submit', async (e) => {
       e.preventDefault();
+      const submitBtn = el('btn-submit-register');
+      submitBtn.disabled = true;
       try {
         const name = el('reg-name').value;
+        const username = el('reg-username').value;
+        const email = el('reg-email').value;
+        const password = el('reg-password').value;
         const grade = el('reg-grade').value;
         const teachSubjects = getSelectedSubjects('#reg-teach-grid');
         const learnSubjects = getSelectedSubjects('#reg-learn-grid');
 
-        const { student } = await api('/students', {
+        const { student, token } = await api('/auth/register', {
           method: 'POST',
-          body: JSON.stringify({ name, grade, teachSubjects, learnSubjects }),
+          body: JSON.stringify({ name, username, email, password, grade, teachSubjects, learnSubjects }),
         });
 
-        showToast(`Conta criada! Seu ID é ${student.id} (+3 moedas de boas-vindas).`);
-        await loginWithStudent(student);
+        showToast(`Bem-vindo(a), ${getHandle(student)}! +3 moedas de boas-vindas creditadas.`);
+        await loginWithStudent(student, token);
       } catch (err) {
         showToast(err.message);
+      } finally {
+        submitBtn.disabled = false;
       }
     });
 
-    // Login com ID
+    // Login com E-mail ou @usuário + Senha
     el('form-login').addEventListener('submit', async (e) => {
       e.preventDefault();
+      const submitBtn = el('btn-submit-login');
+      submitBtn.disabled = true;
       try {
-        const id = el('login-student-id').value.trim().toUpperCase();
-        const { student } = await api(`/students/${encodeURIComponent(id)}`);
-        showToast(`Bem-vindo(a) de volta, ${student.name} (${student.id})!`);
-        await loginWithStudent(student);
+        const identifier = el('login-identifier').value.trim();
+        const password = el('login-password').value;
+
+        const { student, token } = await api('/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ identifier, password }),
+        });
+
+        showToast(`Bem-vindo(a) de volta, ${student.name} (${getHandle(student)})!`);
+        await loginWithStudent(student, token);
       } catch (err) {
-        showToast(err.message);
+        if (err.code === 'LEGACY_ACCOUNT_SETUP_REQUIRED') {
+          showToast('Conta antiga encontrada! Vincule seu e-mail, @usuário e senha para continuar.');
+          openClaimLegacyForm(err.legacyStudent);
+        } else {
+          showToast(err.message);
+        }
+      } finally {
+        submitBtn.disabled = false;
       }
     });
 
-    // Contas de demonstração
-    document.querySelectorAll('[data-demo-id]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        el('login-student-id').value = btn.dataset.demoId;
-        el('form-login').requestSubmit();
-      });
+    // Fluxo de ativação de conta legada (ALU-XXXX)
+    el('btn-show-claim-legacy').addEventListener('click', () => {
+      openClaimLegacyForm(null);
+    });
+
+    el('btn-back-to-login').addEventListener('click', () => {
+      showAuthSubForm('login');
+    });
+
+    el('form-claim-legacy').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const submitBtn = el('btn-submit-claim');
+      submitBtn.disabled = true;
+      try {
+        const studentId = el('claim-student-id').value.trim().toUpperCase();
+        const username = el('claim-username').value;
+        const email = el('claim-email').value;
+        const password = el('claim-password').value;
+
+        const { student, token } = await api('/auth/claim-legacy', {
+          method: 'POST',
+          body: JSON.stringify({ studentId, username, email, password }),
+        });
+
+        showToast(`Conta ativada! Agora você entra com seu e-mail ou ${getHandle(student)}.`);
+        await loginWithStudent(student, token);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        submitBtn.disabled = false;
+      }
     });
 
     // Navegação (Mobile Bottom + Desktop Sidebar)
@@ -1512,11 +2426,11 @@
     });
 
     el('btn-header-id').addEventListener('click', () => {
-      if (state.student) copyToClipboard(state.student.id, 'ID de Aluno');
+      if (state.student) copyToClipboard(getHandle(state.student), 'Seu @usuário');
     });
 
     el('side-student-id').addEventListener('click', () => {
-      if (state.student) copyToClipboard(state.student.id, 'ID de Aluno');
+      if (state.student) copyToClipboard(getHandle(state.student), 'Seu @usuário');
     });
 
     el('btn-return-room').addEventListener('click', () => {
@@ -1534,13 +2448,13 @@
       const chip = e.target.closest('[data-filter]');
       if (!chip) return;
       state.currentFilter = chip.dataset.filter;
-      document.querySelectorAll('#mural-filters .filter-chip').forEach((c) =>
-        c.classList.toggle('active', c === chip)
-      );
+      document
+        .querySelectorAll('#mural-filters .filter-chip')
+        .forEach((c) => c.classList.toggle('active', c === chip));
       renderDoubts();
     });
 
-    // Cards do Mural: Ajudar / Cancelar
+    // Cards do Mural: Ajudar / Cancelar / Conversar
     el('doubts-list').addEventListener('click', async (e) => {
       const acceptBtn = e.target.closest('[data-accept-doubt]');
       if (acceptBtn) {
@@ -1551,7 +2465,7 @@
             method: 'POST',
             body: JSON.stringify({ tutorId: state.student.id }),
           });
-          showToast(`Sala ${room.id} iniciada! Conectado com ${room.aprendiz.name}.`);
+          showToast(`Sala ${room.id} iniciada! Conectado com ${room.aprendiz.name} (${getHandle(room.aprendiz)}).`);
           await openChatRoom(room.id);
         } catch (err) {
           showToast(err.message);
@@ -1568,7 +2482,7 @@
             method: 'POST',
             body: JSON.stringify({ studentId: state.student.id }),
           });
-          state.student = res.student;
+          state.student = { ...state.student, ...res.student };
           updateStudentShellUI();
           showToast('Dúvida cancelada e +1 moeda devolvida à sua carteira.');
         } catch (err) {
@@ -1596,9 +2510,9 @@
       const chip = e.target.closest('[data-net-filter]');
       if (!chip) return;
       state.networkFilter = chip.dataset.netFilter;
-      document.querySelectorAll('#network-filters .filter-chip').forEach((c) =>
-        c.classList.toggle('active', c === chip)
-      );
+      document
+        .querySelectorAll('#network-filters .filter-chip')
+        .forEach((c) => c.classList.toggle('active', c === chip));
       renderNetworkStudents();
     });
 
@@ -1613,9 +2527,9 @@
         await startDirectChatWithStudent(dmBtn.dataset.startDm);
         return;
       }
-      const copyTag = e.target.closest('[data-copy-id]');
+      const copyTag = e.target.closest('[data-copy-handle]');
       if (copyTag) {
-        copyToClipboard(copyTag.dataset.copyId, 'ID do Colega');
+        copyToClipboard(copyTag.dataset.copyHandle, '@usuário do Colega');
       }
     });
 
@@ -1651,8 +2565,8 @@
     });
 
     el('dm-peer-id').addEventListener('click', () => {
-      if (state.activeDirectThread?.peer?.id) {
-        copyToClipboard(state.activeDirectThread.peer.id, 'ID do Colega');
+      if (state.activeDirectThread?.peer) {
+        copyToClipboard(getHandle(state.activeDirectThread.peer), '@usuário do Colega');
       }
     });
 
@@ -1660,6 +2574,21 @@
       if (state.activeDirectThread?.peer?.id) {
         await toggleSaveStudent(state.activeDirectThread.peer.id);
       }
+    });
+
+    el('btn-dm-scroll-bottom').addEventListener('click', () => scrollDmToBottom(false));
+    el('dm-messages').addEventListener('scroll', () => {
+      if (isNearBottom(el('dm-messages'))) {
+        el('btn-dm-scroll-bottom').classList.add('hidden');
+      }
+    });
+
+    el('dm-messages').addEventListener('click', (e) => {
+      const retryBtn = e.target.closest('[data-retry-dm-msg]');
+      if (!retryBtn || !state.activeDirectThread) return;
+      const clientMsgId = retryBtn.dataset.retryDmMsg;
+      const msg = state.activeDirectThread.messages.find((m) => m.clientMsgId === clientMsgId);
+      if (msg) sendDirectMessageFlow(msg.content, clientMsgId);
     });
 
     el('dm-quick-helpers').addEventListener('click', (e) => {
@@ -1676,6 +2605,7 @@
         threadId: state.activeDirectThread.id,
         studentId: state.student.id,
         studentName: state.student.name,
+        studentUsername: state.student.username || '',
         isTyping: true,
       });
       clearTimeout(state.dmTypingTimeout);
@@ -1685,6 +2615,7 @@
             threadId: state.activeDirectThread.id,
             studentId: state.student.id,
             studentName: state.student.name,
+            studentUsername: state.student.username || '',
             isTyping: false,
           });
         }
@@ -1699,27 +2630,20 @@
       if (!content) return;
 
       input.value = '';
+      input.focus();
+
       socket.emit('dm:typing', {
         threadId: state.activeDirectThread.id,
         studentId: state.student.id,
         studentName: state.student.name,
+        studentUsername: state.student.username || '',
         isTyping: false,
       });
 
-      socket.emit(
-        'dm:message',
-        {
-          threadId: state.activeDirectThread.id,
-          studentId: state.student.id,
-          content,
-        },
-        (ack) => {
-          if (ack && ack.error) showToast(ack.error);
-        }
-      );
+      sendDirectMessageFlow(content);
     });
 
-    // Modal Pedir Ajuda (Botão Mobile + Botão Sidebar Desktop)
+    // Modal Pedir Ajuda
     el('btn-open-ask-modal').addEventListener('click', openAskModal);
     el('btn-sidebar-ask').addEventListener('click', openAskModal);
 
@@ -1734,9 +2658,9 @@
     el('ask-subject-grid').addEventListener('click', (e) => {
       const btn = e.target.closest('[data-ask-subject]');
       if (!btn) return;
-      document.querySelectorAll('#ask-subject-grid .subject-toggle').forEach((b) =>
-        b.classList.toggle('selected', b === btn)
-      );
+      document
+        .querySelectorAll('#ask-subject-grid .subject-toggle')
+        .forEach((b) => b.classList.toggle('selected', b === btn));
       renderAskTopicSuggestions(btn.dataset.askSubject);
     });
 
@@ -1765,7 +2689,7 @@
           }),
         });
 
-        state.student = res.student;
+        state.student = { ...state.student, ...res.student };
         updateStudentShellUI();
         el('form-ask-doubt').reset();
         el('ask-desc-counter').textContent = '0/500';
@@ -1776,7 +2700,6 @@
       }
     });
 
-    // Fechar modais ao clicar no fundo escuro ou pressionar ESC
     ['modal-ask', 'modal-rating'].forEach((modalId) => {
       el(modalId).addEventListener('click', (e) => {
         if (e.target === el(modalId)) {
@@ -1842,6 +2765,21 @@
         : 'Ocultar detalhes';
     });
 
+    el('btn-room-scroll-bottom').addEventListener('click', () => scrollChatToBottom(false));
+    el('chat-messages').addEventListener('scroll', () => {
+      if (isNearBottom(el('chat-messages'))) {
+        el('btn-room-scroll-bottom').classList.add('hidden');
+      }
+    });
+
+    el('chat-messages').addEventListener('click', (e) => {
+      const retryBtn = e.target.closest('[data-retry-room-msg]');
+      if (!retryBtn || !state.activeRoom) return;
+      const clientMsgId = retryBtn.dataset.retryRoomMsg;
+      const msg = state.activeRoom.messages.find((m) => m.clientMsgId === clientMsgId);
+      if (msg) sendRoomMessageFlow(msg.content, clientMsgId);
+    });
+
     el('chat-quick-helpers').addEventListener('click', (e) => {
       const chip = e.target.closest('[data-insert-helper]');
       if (!chip) return;
@@ -1856,6 +2794,7 @@
         roomId: state.activeRoom.id,
         studentId: state.student.id,
         studentName: state.student.name,
+        studentUsername: state.student.username || '',
         isTyping: true,
       });
       clearTimeout(state.typingTimeout);
@@ -1865,6 +2804,7 @@
             roomId: state.activeRoom.id,
             studentId: state.student.id,
             studentName: state.student.name,
+            studentUsername: state.student.username || '',
             isTyping: false,
           });
         }
@@ -1879,23 +2819,20 @@
       if (!content) return;
 
       input.value = '';
+      input.focus();
+
       socket.emit('room:typing', {
         roomId: state.activeRoom.id,
         studentId: state.student.id,
         studentName: state.student.name,
+        studentUsername: state.student.username || '',
         isTyping: false,
       });
 
-      socket.emit(
-        'room:message',
-        { roomId: state.activeRoom.id, studentId: state.student.id, content },
-        (ack) => {
-          if (ack && ack.error) showToast(ack.error);
-        }
-      );
+      sendRoomMessageFlow(content);
     });
 
-    // Confirmação em 2 toques para evitar encerrar a sala por acidente no celular
+    // Confirmação em 2 toques para encerrar a sala
     el('btn-complete-room').addEventListener('click', async () => {
       if (!state.activeRoom || !state.student) return;
 
@@ -1954,37 +2891,66 @@
       }
     });
 
-    // Perfil
+    // Perfil & Edição de Conta (@usuário, e-mail, nome, série, matérias e senha)
     el('btn-copy-my-id').addEventListener('click', () => {
-      if (state.student) copyToClipboard(state.student.id, 'Seu ID de Aluno');
+      if (state.student) copyToClipboard(getHandle(state.student), 'Seu @usuário');
     });
 
     el('btn-save-profile').addEventListener('click', async () => {
+      const btn = el('btn-save-profile');
+      btn.disabled = true;
       try {
+        const name = el('prof-edit-name').value;
+        const username = el('prof-edit-username').value;
+        const email = el('prof-edit-email').value;
+        const grade = el('prof-edit-grade').value;
         const teachSubjects = getSelectedSubjects('#prof-teach-grid');
         const learnSubjects = getSelectedSubjects('#prof-learn-grid');
-        const { student } = await api(`/students/${encodeURIComponent(state.student.id)}`, {
+        const currentPassword = el('prof-current-pwd').value;
+        const newPassword = el('prof-new-pwd').value;
+
+        const payload = { name, username, email, grade, teachSubjects, learnSubjects };
+        if (newPassword) {
+          payload.currentPassword = currentPassword;
+          payload.newPassword = newPassword;
+        }
+
+        const { student, token } = await api(`/students/${encodeURIComponent(state.student.id)}`, {
           method: 'PATCH',
-          body: JSON.stringify({ teachSubjects, learnSubjects }),
+          body: JSON.stringify(payload),
         });
         state.student = student;
+        if (token) {
+          state.authToken = token;
+          localStorage.setItem(STORAGE_TOKEN_KEY, token);
+        }
+        el('prof-current-pwd').value = '';
+        el('prof-new-pwd').value = '';
         updateStudentShellUI();
-        showToast('Preferências de matérias salvas!');
+        await loadProfileTab();
+        showToast('Dados do perfil salvos com sucesso!');
       } catch (err) {
         showToast(err.message);
+      } finally {
+        btn.disabled = false;
       }
     });
 
     el('btn-logout').addEventListener('click', () => {
+      socket.emit('student:logout');
+      localStorage.removeItem(STORAGE_TOKEN_KEY);
       localStorage.removeItem(STORAGE_STUDENT_KEY);
+      state.authToken = '';
       state.student = null;
       state.activeRoom = null;
       state.activeDirectThread = null;
       state.savedConnections = [];
       state.directThreads = [];
       state.unreadDmTotal = 0;
+      scheduleActiveChatSync();
       updateStudentShellUI();
       updateDmAndSavedBadges();
+      showAuthSubForm('login');
       el('view-auth').classList.remove('hidden');
       el('view-mural').classList.add('hidden');
       el('view-network').classList.add('hidden');
@@ -1995,9 +2961,44 @@
       el('view-profile').classList.add('hidden');
     });
 
-    // Rede offline / online
+    // Sincronização automática ao retomar o app / aba / reconectar internet
+    const handleResumeSync = () => {
+      updateConnectionStatusUI();
+      if (!state.student || !navigator.onLine) return;
+      if (!socket.connected) {
+        socket.connect();
+      } else {
+        socket.emit('student:identify', {
+          studentId: state.student.id,
+          token: state.authToken || undefined,
+        });
+        if (state.currentView === 'direct-chat' && state.activeDirectThread) {
+          joinDirectThreadSocket(state.activeDirectThread.id);
+        } else if (state.currentView === 'chat' && state.activeRoom) {
+          joinRoomSocket(state.activeRoom.id);
+        }
+      }
+      syncActiveConversationDelta();
+      if (state.currentView === 'chats') refreshDirectThreads();
+      if (state.currentView === 'mural') loadDoubts();
+    };
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        handleResumeSync();
+      }
+    });
+
+    window.addEventListener('focus', () => {
+      if (state.student && (state.currentView === 'direct-chat' || state.currentView === 'chat')) {
+        syncActiveConversationDelta();
+      }
+    });
+
     const syncNetworkBanner = () => {
       el('offline-banner').classList.toggle('hidden', navigator.onLine);
+      updateConnectionStatusUI();
+      if (navigator.onLine) handleResumeSync();
     };
     window.addEventListener('online', syncNetworkBanner);
     window.addEventListener('offline', syncNetworkBanner);
@@ -2027,16 +3028,33 @@
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     }
 
-    const savedId = localStorage.getItem(STORAGE_STUDENT_KEY);
-    if (savedId) {
+    // 1. Retoma sessão autenticada por token assinado
+    if (state.authToken) {
       try {
-        const { student } = await api(`/students/${encodeURIComponent(savedId)}`);
-        await loginWithStudent(student);
+        const { student } = await api('/auth/me');
+        await loginWithStudent(student, state.authToken);
         return;
+      } catch (_) {
+        state.authToken = '';
+        localStorage.removeItem(STORAGE_TOKEN_KEY);
+      }
+    }
+
+    // 2. Se existir uma sessão antiga só com ALU-XXXX, oferece ativação segura com e-mail e @
+    const legacySavedId = localStorage.getItem(STORAGE_STUDENT_KEY);
+    if (legacySavedId) {
+      try {
+        const { student } = await api(`/students/${encodeURIComponent(legacySavedId)}`);
+        if (student) {
+          showAuthSubForm('login');
+          el('login-identifier').value = student.handle || student.id;
+          showToast('Novo login com e-mail e @usuário! Entre com sua senha ou ative sua conta antiga.');
+        }
       } catch (_) {
         localStorage.removeItem(STORAGE_STUDENT_KEY);
       }
     }
+
     updateStudentShellUI();
   }
 

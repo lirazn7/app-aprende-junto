@@ -43,10 +43,10 @@ Para viabilizar a **Entrega 3** e os testes com o **Grupo Beta (15 a 30 alunos v
 
 ## 3. Funcionalidades Implementadas no MVP
 
-1. **Cadastro e Acesso por ID Único do Aluno (`ALU-XXXX`):**
-   - Registro rápido informando série, matérias que pode ensinar (**Tutor**) e matérias em que busca apoio (**Aprendiz**).
-   - Concessão automática de **+3 moedas bônus de boas-vindas**.
-   - Login rápido em qualquer aba/celular usando o código `ALU-XXXX`.
+1. **Cadastro e Login Estruturado com E-mail, `@usuário` Único e Senha:**
+   - Registro rápido vinculando **e-mail privado**, criação de **`@usuário` único** (com verificação de disponibilidade em tempo real e sugestão automática) e **senha protegida com `scrypt`**, além de série e matérias (**Tutor** / **Aprendiz**).
+   - Concessão automática de **+3 moedas bônus de boas-vindas** e sessão autenticada via token assinado (`HMAC-SHA256`).
+   - Login flexível usando **e-mail** ou **`@usuário`** + senha (com fluxo automático de ativação para contas antigas `ALU-XXXX` preservando moedas e histórico).
 2. **Mural de Dúvidas em Tempo Real:**
    - Feed atualizado ao vivo via WebSocket sem precisar recarregar a página.
    - Filtros por **Todas**, **Matemática**, **Português** e **Para mim** (match de afinidade).
@@ -126,16 +126,20 @@ Consulte o guia completo em **[DEPLOY.md](DEPLOY.md)** para:
 | Método & Rota | Descrição |
 | :--- | :--- |
 | `GET /api/health` | Status do servidor, driver de banco (`turso` ou `local-sqlite`), relógio autoritativo e métricas da comunidade. |
-| `GET /api/students` | Pesquisa de alunos e tutores da **Rede de Estudos** (filtros `viewerId`, `q`, `subject`, `role`, `savedOnly`). |
-| `POST /api/students` | Cadastro de novo estudante (`ALU-XXXX`) com crédito atômico de `+3 moedas`. |
-| `GET / PATCH /api/students/:id` | Login por ID e atualização de preferências de matérias (Tutor/Aprendiz). |
+| `GET /api/auth/check-username` | Verifica formato e disponibilidade de `@usuário` em tempo real com sugestão alternativa. |
+| `POST /api/auth/register` | Cadastro estruturado com e-mail, `@usuário`, senha (`scrypt`), token de sessão e `+3 moedas`. |
+| `POST /api/auth/login` | Autenticação por e-mail ou `@usuário` + senha (detecta contas legadas `ALU-XXXX`). |
+| `POST /api/auth/claim-legacy` | Vincula e-mail, `@usuário` e senha a uma conta antiga `ALU-XXXX` preservando moedas e chats. |
+| `GET /api/auth/me` | Valida a sessão autenticada (`Bearer Token`) e retorna o perfil privado do estudante. |
+| `GET /api/students` | Pesquisa de alunos e tutores da **Rede de Estudos** (por `@usuário`, nome, série ou matéria). |
+| `GET / PATCH /api/students/:id` | Consulta pública e edição de perfil (`@usuário`, nome, e-mail, série, matérias e senha). |
 | `GET / POST / DELETE /api/students/:id/connections` | Listar, salvar (`seguir`) e remover colegas/tutores salvos na Rede de Estudos. |
 | `GET /api/students/:id/chats` | Histórico de todas as pessoas com quem o aluno conversou no Chat Direto + total de mensagens não lidas. |
 | `POST /api/chats/direct` | Abre ou recupera de forma idempotente o canal direto `CHAT-XXXX` entre dois estudantes. |
-| `GET / POST /api/chats/:threadId(/messages)` | Consulta histórico marcando leitura (`403` para terceiros) e envia mensagens no Chat Direto. |
+| `GET / POST /api/chats/:threadId(/messages)` | Consulta histórico, sincronização incremental (`afterId`), leitura ao vivo (`✓✓`) e envio idempotente (`clientMsgId`). |
 | `GET / POST /api/doubts` | Lista dúvidas abertas no Mural e publica nova dúvida (`-1 moeda`). |
 | `POST /api/doubts/:id/accept` | Realiza o *match* e cria a Sala Rápida de 15 min (`SALA-XXXX`). |
-| `GET / POST /api/rooms/:roomId(/messages|/complete|/rate)` | Chat ao vivo de 15 min, conclusão com crédito de `+1 moeda` ao Tutor e avaliação de 1 a 5 estrelas. |
+| `GET / POST /api/rooms/:roomId(/messages|/complete|/rate)` | Chat ao vivo de 15 min com delta sync (`afterId`), conclusão (`+1 moeda` ao Tutor) e avaliação 1–5 estrelas. |
 
 ---
 

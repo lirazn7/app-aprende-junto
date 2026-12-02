@@ -1,10 +1,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const auth = require('./auth');
 
 const VALID_SUBJECTS = ['PORTUGUES', 'MATEMATICA'];
 const WELCOME_BONUS_COINS = 3;
 const ROOM_DURATION_SECONDS = 15 * 60; // 15 minutos
+const SUMMARY_CACHE_TTL_MS = 60 * 1000;
 
 const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim();
 const tursoAuthToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
@@ -12,9 +14,17 @@ const isTurso = Boolean(tursoUrl && process.env.DB_PATH !== ':memory:');
 const DB_DRIVER = isTurso ? 'turso' : 'local-sqlite';
 
 const SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS app_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS students (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
+    username TEXT,
+    email TEXT,
+    password_hash TEXT,
     grade TEXT NOT NULL,
     coins INTEGER NOT NULL DEFAULT 3 CHECK (coins >= 0),
     teach_subjects TEXT NOT NULL DEFAULT '[]',
@@ -64,6 +74,7 @@ const SCHEMA_SQL = `
     sender_name TEXT NOT NULL,
     sender_role TEXT NOT NULL CHECK (sender_role IN ('APRENDIZ', 'TUTOR', 'SYSTEM')),
     content TEXT NOT NULL,
+    client_msg_id TEXT,
     created_at INTEGER NOT NULL,
     FOREIGN KEY (room_id) REFERENCES study_rooms(id)
   );
@@ -126,6 +137,7 @@ const SCHEMA_SQL = `
     sender_id TEXT NOT NULL,
     sender_name TEXT NOT NULL,
     content TEXT NOT NULL,
+    client_msg_id TEXT,
     read_at INTEGER,
     created_at INTEGER NOT NULL,
     FOREIGN KEY (thread_id) REFERENCES direct_threads(id),
@@ -175,6 +187,14 @@ if (isTurso) {
     ...rootExec,
     async execMultiple(sql) {
       await client.executeMultiple(sql);
+    },
+    async batchWrite(statements) {
+      const results = await client.batch(statements, 'write');
+      return results.map((rs) => ({
+        lastInsertRowid: rs.lastInsertRowid !== undefined ? Number(rs.lastInsertRowid) : 0,
+        rowsAffected: rs.rowsAffected || 0,
+        rows: rs.rows || [],
+      }));
     },
     async transaction(fn) {
       const tx = await client.transaction('write');
@@ -247,6 +267,31 @@ if (isTurso) {
     async execMultiple(sql) {
       localDb.exec(sql);
     },
+    async batchWrite(statements) {
+      localDb.exec('BEGIN IMMEDIATE');
+      try {
+        const results = [];
+        for (const stmt of statements) {
+          const sql = typeof stmt === 'string' ? stmt : stmt.sql;
+          const args = typeof stmt === 'string' ? [] : stmt.args || [];
+          const info = localDb.prepare(sql).run(...args);
+          results.push({
+            lastInsertRowid: Number(info.lastInsertRowid || 0),
+            rowsAffected: Number(info.changes || 0),
+            rows: [],
+          });
+        }
+        localDb.exec('COMMIT');
+        return results;
+      } catch (err) {
+        try {
+          localDb.exec('ROLLBACK');
+        } catch (_) {
+          // já revertido
+        }
+        throw err;
+      }
+    },
     async transaction(fn) {
       localDb.exec('BEGIN IMMEDIATE');
       try {
@@ -265,19 +310,174 @@ if (isTurso) {
   };
 }
 
+/* ==========================================================================
+   Caches em Memória para Comunicação de Baixa Latência (Zero Waterfall Turso)
+   ========================================================================== */
+const studentSummaryCache = new Map();
+const threadParticipantsCache = new Map();
+const roomParticipantsCache = new Map();
+
+function cacheStudentSummary(row) {
+  if (!row || !row.id) return;
+  const cleanId = String(row.id).trim().toUpperCase();
+  studentSummaryCache.set(cleanId, {
+    id: cleanId,
+    name: row.name,
+    username: row.username || '',
+    ts: Date.now(),
+  });
+}
+
+async function getStudentSummaryFast(studentId) {
+  const cleanId = String(studentId || '').trim().toUpperCase();
+  if (!cleanId) return null;
+  const cached = studentSummaryCache.get(cleanId);
+  if (cached && Date.now() - cached.ts < SUMMARY_CACHE_TTL_MS) {
+    return cached;
+  }
+  const row = await adapter.get('SELECT id, name, username FROM students WHERE id = ?', [cleanId]);
+  if (!row) return null;
+  cacheStudentSummary(row);
+  return studentSummaryCache.get(cleanId);
+}
+
+function cacheThreadParticipants(threadId, studentA, studentB) {
+  if (!threadId) return;
+  threadParticipantsCache.set(String(threadId).trim().toUpperCase(), {
+    studentA: String(studentA).trim().toUpperCase(),
+    studentB: String(studentB).trim().toUpperCase(),
+  });
+}
+
+function cacheRoomParticipants(roomId, data) {
+  if (!roomId || !data) return;
+  roomParticipantsCache.set(String(roomId).trim().toUpperCase(), {
+    aprendizId: String(data.aprendizId).trim().toUpperCase(),
+    tutorId: String(data.tutorId).trim().toUpperCase(),
+    status: data.status,
+    expiresAt: Number(data.expiresAt),
+  });
+}
+
+/* ==========================================================================
+   Segredo de Assinatura de Sessão e Migrações Não Destrutivas
+   ========================================================================== */
+let authSecretValue = (process.env.AUTH_SECRET || '').trim() || null;
 let initPromise = null;
+
+async function ensureColumn(table, column, definition) {
+  const cols = await adapter.all(`PRAGMA table_info(${table})`);
+  const exists = cols.some((c) => String(c.name).toLowerCase() === column.toLowerCase());
+  if (!exists) {
+    await adapter.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
+async function generateAvailableUsername(exec, baseRaw, excludeStudentId = '') {
+  const base = auth.suggestUsernameBase(baseRaw);
+  const cleanExclude = String(excludeStudentId || '').trim().toUpperCase();
+
+  const isTaken = async (candidate) => {
+    const row = cleanExclude
+      ? await exec.get('SELECT 1 AS ok FROM students WHERE username = ? AND id <> ?', [
+          candidate,
+          cleanExclude,
+        ])
+      : await exec.get('SELECT 1 AS ok FROM students WHERE username = ?', [candidate]);
+    return Boolean(row);
+  };
+
+  if (auth.validateUsername(base).valid && !(await isTaken(base))) {
+    return base;
+  }
+
+  for (let i = 0; i < 25; i++) {
+    const suffix = i < 9 ? `${i + 2}` : `${crypto.randomInt(10, 999)}`;
+    const trimmedBase = base.slice(0, Math.max(3, 24 - suffix.length - 1)).replace(/[._]+$/, '');
+    const candidate = `${trimmedBase}${suffix}`;
+    if (auth.validateUsername(candidate).valid && !(await isTaken(candidate))) {
+      return candidate;
+    }
+  }
+
+  return `aluno${crypto.randomInt(10000, 99999)}`;
+}
+
+async function runSchemaMigrations() {
+  await ensureColumn('students', 'username', 'TEXT');
+  await ensureColumn('students', 'email', 'TEXT');
+  await ensureColumn('students', 'password_hash', 'TEXT');
+  await ensureColumn('room_messages', 'client_msg_id', 'TEXT');
+  await ensureColumn('direct_messages', 'client_msg_id', 'TEXT');
+
+  await adapter.run(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_students_username_unique ON students(username) WHERE username IS NOT NULL'
+  );
+  await adapter.run(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_students_email_unique ON students(email) WHERE email IS NOT NULL'
+  );
+  await adapter.run(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_room_msg_client_id ON room_messages(room_id, client_msg_id) WHERE client_msg_id IS NOT NULL'
+  );
+  await adapter.run(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_dm_msg_client_id ON direct_messages(thread_id, client_msg_id) WHERE client_msg_id IS NOT NULL'
+  );
+
+  // Preenche @usuário único para contas legadas criadas antes desta atualização
+  const legacyRows = await adapter.all(
+    "SELECT id, name FROM students WHERE username IS NULL OR TRIM(username) = ''"
+  );
+  for (const row of legacyRows) {
+    const digits = String(row.id || '').replace(/\D/g, '').slice(-4);
+    const seed = digits ? `${row.name} ${digits}` : row.name;
+    const generated = await generateAvailableUsername(adapter, seed, row.id);
+    await adapter.run('UPDATE students SET username = ? WHERE id = ?', [generated, row.id]);
+  }
+}
+
+async function ensureAuthSecret() {
+  if (authSecretValue) return authSecretValue;
+  const existing = await adapter.get("SELECT value FROM app_meta WHERE key = 'auth_secret'");
+  if (existing && existing.value) {
+    authSecretValue = String(existing.value);
+    return authSecretValue;
+  }
+  const fresh = crypto.randomBytes(32).toString('hex');
+  await adapter.run(
+    "INSERT OR IGNORE INTO app_meta (key, value) VALUES ('auth_secret', ?)",
+    [fresh]
+  );
+  const confirmed = await adapter.get("SELECT value FROM app_meta WHERE key = 'auth_secret'");
+  authSecretValue = String(confirmed?.value || fresh);
+  return authSecretValue;
+}
 
 function ensureInitialized() {
   if (!initPromise) {
     initPromise = (async () => {
       await adapter.execMultiple(SCHEMA_SQL);
+      await runSchemaMigrations();
       await removeLegacyDemoData();
+      await ensureAuthSecret();
     })().catch((err) => {
       initPromise = null;
       throw err;
     });
   }
   return initPromise;
+}
+
+async function issueSessionToken(student) {
+  await ensureInitialized();
+  const secret = await ensureAuthSecret();
+  return auth.signSessionToken(student, secret);
+}
+
+async function verifyAuthToken(token) {
+  if (!token) return null;
+  await ensureInitialized();
+  const secret = await ensureAuthSecret();
+  return auth.verifySessionToken(token, secret);
 }
 
 async function generateUniqueCode(tx, prefix, table) {
@@ -292,14 +492,23 @@ async function generateUniqueCode(tx, prefix, table) {
   return `${prefix}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
-function formatStudent(row) {
+function formatHandle(username) {
+  const clean = String(username || '').trim().toLowerCase();
+  return clean ? `@${clean}` : '';
+}
+
+function formatStudent(row, { includePrivate = false } = {}) {
   if (!row) return null;
   const ratingCount = Number(row.rating_count || 0);
   const ratingSum = Number(row.rating_sum || 0);
   const avgRating = ratingCount > 0 ? Number((ratingSum / ratingCount).toFixed(1)) : null;
-  return {
+  const username = row.username ? String(row.username).trim().toLowerCase() : '';
+
+  const formatted = {
     id: row.id,
     name: row.name,
+    username,
+    handle: formatHandle(username),
     grade: row.grade,
     coins: Number(row.coins),
     teachSubjects: JSON.parse(row.teach_subjects || '[]'),
@@ -310,6 +519,13 @@ function formatStudent(row) {
     sessionsLearned: Number(row.sessions_learned || 0),
     createdAt: row.created_at,
   };
+
+  if (includePrivate) {
+    formatted.email = row.email ? String(row.email).trim().toLowerCase() : null;
+    formatted.needsAccountSetup = Boolean(!row.email || !row.password_hash);
+  }
+
+  return formatted;
 }
 
 function sanitizeSubjects(list) {
@@ -319,35 +535,137 @@ function sanitizeSubjects(list) {
   );
 }
 
-async function fetchStudentFromExec(exec, id) {
+function makeHttpError(message, statusCode = 400, extra = {}) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  Object.assign(err, extra);
+  return err;
+}
+
+async function fetchStudentFromExec(exec, id, { includePrivate = false } = {}) {
   if (!id) return null;
   const cleanId = String(id).trim().toUpperCase();
   const row = await exec.get('SELECT * FROM students WHERE id = ?', [cleanId]);
-  return formatStudent(row);
+  if (row) cacheStudentSummary(row);
+  return formatStudent(row, { includePrivate });
 }
 
-async function createStudent({ name, grade, teachSubjects, learnSubjects }) {
+async function checkUsernameAvailability(rawUsername, excludeStudentId = '') {
+  await ensureInitialized();
+  const validation = auth.validateUsername(rawUsername);
+  if (!validation.valid) {
+    return {
+      available: false,
+      normalized: validation.normalized,
+      handle: validation.normalized ? `@${validation.normalized}` : '',
+      suggestion: null,
+      reason: validation.reason,
+    };
+  }
+
+  const cleanExclude = String(excludeStudentId || '').trim().toUpperCase();
+  const existing = cleanExclude
+    ? await adapter.get('SELECT id FROM students WHERE username = ? AND id <> ?', [
+        validation.normalized,
+        cleanExclude,
+      ])
+    : await adapter.get('SELECT id FROM students WHERE username = ?', [validation.normalized]);
+
+  if (existing) {
+    const suggestion = await generateAvailableUsername(adapter, validation.normalized, cleanExclude);
+    return {
+      available: false,
+      normalized: validation.normalized,
+      handle: validation.handle,
+      suggestion,
+      reason: `O usuário @${validation.normalized} já está em uso.`,
+    };
+  }
+
+  return {
+    available: true,
+    normalized: validation.normalized,
+    handle: validation.handle,
+    suggestion: null,
+    reason: null,
+  };
+}
+
+async function createStudent({
+  name,
+  username,
+  email,
+  password,
+  grade,
+  teachSubjects,
+  learnSubjects,
+}) {
   await ensureInitialized();
   const cleanName = String(name || '').trim().slice(0, 60);
   const cleanGrade = String(grade || 'Ensino Médio').trim().slice(0, 40);
   if (cleanName.length < 2) {
-    throw new Error('Informe um nome válido (mínimo 2 caracteres).');
+    throw makeHttpError('Informe um nome válido (mínimo 2 caracteres).', 400);
+  }
+
+  const cleanEmail = auth.normalizeEmail(email);
+  if (!auth.isValidEmail(cleanEmail)) {
+    throw makeHttpError('Informe um endereço de e-mail válido.', 400);
+  }
+
+  const usernameCheck = auth.validateUsername(username);
+  if (!usernameCheck.valid) {
+    throw makeHttpError(usernameCheck.reason, 400);
+  }
+
+  const pwdCheck = auth.validatePassword(password);
+  if (!pwdCheck.valid) {
+    throw makeHttpError(pwdCheck.reason, 400);
   }
 
   const teach = sanitizeSubjects(teachSubjects);
   const learn = sanitizeSubjects(learnSubjects);
   if (teach.length === 0 && learn.length === 0) {
-    throw new Error('Selecione ao menos uma matéria (Português ou Matemática).');
+    throw makeHttpError('Selecione ao menos uma matéria (Português ou Matemática).', 400);
   }
 
+  const passwordHash = auth.hashPassword(password);
+
   return adapter.transaction(async (tx) => {
+    const emailTaken = await tx.get('SELECT id FROM students WHERE email = ?', [cleanEmail]);
+    if (emailTaken) {
+      throw makeHttpError('Este e-mail já está vinculado a uma conta. Faça login para entrar.', 409);
+    }
+
+    const usernameTaken = await tx.get('SELECT id FROM students WHERE username = ?', [
+      usernameCheck.normalized,
+    ]);
+    if (usernameTaken) {
+      const suggestion = await generateAvailableUsername(tx, usernameCheck.normalized);
+      throw makeHttpError(
+        `O usuário @${usernameCheck.normalized} já está em uso. Sugestão disponível: @${suggestion}`,
+        409,
+        { suggestion }
+      );
+    }
+
     const id = await generateUniqueCode(tx, 'ALU', 'students');
     const now = new Date().toISOString();
 
     await tx.run(
-      `INSERT INTO students (id, name, grade, coins, teach_subjects, learn_subjects, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [id, cleanName, cleanGrade, WELCOME_BONUS_COINS, JSON.stringify(teach), JSON.stringify(learn), now]
+      `INSERT INTO students (id, name, username, email, password_hash, grade, coins, teach_subjects, learn_subjects, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        cleanName,
+        usernameCheck.normalized,
+        cleanEmail,
+        passwordHash,
+        cleanGrade,
+        WELCOME_BONUS_COINS,
+        JSON.stringify(teach),
+        JSON.stringify(learn),
+        now,
+      ]
     );
 
     await tx.run(
@@ -356,36 +674,240 @@ async function createStudent({ name, grade, teachSubjects, learnSubjects }) {
       [id, WELCOME_BONUS_COINS, id, 'Bônus de boas-vindas AprendeJunto', now]
     );
 
-    return fetchStudentFromExec(tx, id);
+    return fetchStudentFromExec(tx, id, { includePrivate: true });
   });
 }
 
-async function getStudentById(id) {
-  await ensureInitialized();
-  return fetchStudentFromExec(adapter, id);
+async function registerStudent(payload) {
+  const student = await createStudent(payload);
+  const token = await issueSessionToken(student);
+  return { student, token };
 }
 
-async function updateStudentProfile(id, { teachSubjects, learnSubjects, grade }) {
+async function authenticateStudent({ identifier, password }) {
   await ensureInitialized();
-  const student = await getStudentById(id);
-  if (!student) throw new Error('Aluno não encontrado.');
+  const rawIdentifier = String(identifier || '').trim();
+  if (!rawIdentifier) {
+    throw makeHttpError('Informe seu e-mail, @usuário ou código ALU-XXXX.', 400);
+  }
 
-  const teach = teachSubjects ? sanitizeSubjects(teachSubjects) : student.teachSubjects;
-  const learn = learnSubjects ? sanitizeSubjects(learnSubjects) : student.learnSubjects;
-  const cleanGrade = grade ? String(grade).trim().slice(0, 40) : student.grade;
+  let row = null;
+  if (rawIdentifier.includes('@') && !rawIdentifier.startsWith('@')) {
+    const cleanEmail = auth.normalizeEmail(rawIdentifier);
+    row = await adapter.get('SELECT * FROM students WHERE email = ?', [cleanEmail]);
+  } else if (/^ALU-/i.test(rawIdentifier)) {
+    const cleanId = rawIdentifier.toUpperCase();
+    row = await adapter.get('SELECT * FROM students WHERE id = ?', [cleanId]);
+  } else {
+    const cleanUsername = auth.normalizeUsername(rawIdentifier);
+    row = await adapter.get('SELECT * FROM students WHERE username = ?', [cleanUsername]);
+    if (!row && /^[A-Z0-9-]+$/i.test(rawIdentifier)) {
+      row = await adapter.get('SELECT * FROM students WHERE id = ?', [rawIdentifier.toUpperCase()]);
+    }
+  }
 
-  await adapter.run(
-    `UPDATE students SET teach_subjects = ?, learn_subjects = ?, grade = ? WHERE id = ?`,
-    [JSON.stringify(teach), JSON.stringify(learn), cleanGrade, student.id]
-  );
+  if (!row) {
+    throw makeHttpError('E-mail, @usuário ou senha inválidos.', 401);
+  }
 
-  return getStudentById(student.id);
+  if (!row.password_hash) {
+    throw makeHttpError(
+      'Esta conta antiga ainda não possui e-mail e senha vinculados. Complete a ativação abaixo para proteger seu perfil e moedas.',
+      409,
+      {
+        code: 'LEGACY_ACCOUNT_SETUP_REQUIRED',
+        legacyStudent: {
+          id: row.id,
+          name: row.name,
+          username: row.username || auth.suggestUsernameBase(row.name),
+          grade: row.grade,
+        },
+      }
+    );
+  }
+
+  if (!auth.verifyPassword(password, row.password_hash)) {
+    throw makeHttpError('E-mail, @usuário ou senha inválidos.', 401);
+  }
+
+  cacheStudentSummary(row);
+  const student = formatStudent(row, { includePrivate: true });
+  const token = await issueSessionToken(student);
+  return { student, token };
+}
+
+async function claimLegacyAccount({ studentId, email, username, password }) {
+  await ensureInitialized();
+  const cleanId = String(studentId || '').trim().toUpperCase();
+  if (!cleanId) {
+    throw makeHttpError('Informe o código ALU-XXXX da conta antiga.', 400);
+  }
+
+  const cleanEmail = auth.normalizeEmail(email);
+  if (!auth.isValidEmail(cleanEmail)) {
+    throw makeHttpError('Informe um endereço de e-mail válido.', 400);
+  }
+
+  const usernameCheck = auth.validateUsername(username);
+  if (!usernameCheck.valid) {
+    throw makeHttpError(usernameCheck.reason, 400);
+  }
+
+  const pwdCheck = auth.validatePassword(password);
+  if (!pwdCheck.valid) {
+    throw makeHttpError(pwdCheck.reason, 400);
+  }
+
+  const passwordHash = auth.hashPassword(password);
+
+  const student = await adapter.transaction(async (tx) => {
+    const existing = await tx.get('SELECT * FROM students WHERE id = ?', [cleanId]);
+    if (!existing) {
+      throw makeHttpError('Código de aluno não encontrado.', 404);
+    }
+    if (existing.password_hash && existing.email) {
+      throw makeHttpError(
+        'Esta conta já possui e-mail e senha cadastrados. Faça login normalmente.',
+        409
+      );
+    }
+
+    const emailTaken = await tx.get('SELECT id FROM students WHERE email = ? AND id <> ?', [
+      cleanEmail,
+      cleanId,
+    ]);
+    if (emailTaken) {
+      throw makeHttpError('Este e-mail já está em uso por outra conta.', 409);
+    }
+
+    const usernameTaken = await tx.get('SELECT id FROM students WHERE username = ? AND id <> ?', [
+      usernameCheck.normalized,
+      cleanId,
+    ]);
+    if (usernameTaken) {
+      const suggestion = await generateAvailableUsername(tx, usernameCheck.normalized, cleanId);
+      throw makeHttpError(
+        `O usuário @${usernameCheck.normalized} já está em uso. Sugestão: @${suggestion}`,
+        409,
+        { suggestion }
+      );
+    }
+
+    await tx.run(
+      'UPDATE students SET email = ?, username = ?, password_hash = ? WHERE id = ?',
+      [cleanEmail, usernameCheck.normalized, passwordHash, cleanId]
+    );
+
+    return fetchStudentFromExec(tx, cleanId, { includePrivate: true });
+  });
+
+  const token = await issueSessionToken(student);
+  return { student, token };
+}
+
+async function getStudentById(id, { includePrivate = false } = {}) {
+  await ensureInitialized();
+  return fetchStudentFromExec(adapter, id, { includePrivate });
+}
+
+async function updateStudentProfile(
+  id,
+  { name, username, email, grade, teachSubjects, learnSubjects, currentPassword, newPassword }
+) {
+  await ensureInitialized();
+  const cleanId = String(id || '').trim().toUpperCase();
+
+  return adapter.transaction(async (tx) => {
+    const row = await tx.get('SELECT * FROM students WHERE id = ?', [cleanId]);
+    if (!row) throw makeHttpError('Aluno não encontrado.', 404);
+
+    let nextName = row.name;
+    if (name !== undefined) {
+      const trimmedName = String(name || '').trim().slice(0, 60);
+      if (trimmedName.length < 2) {
+        throw makeHttpError('Informe um nome válido (mínimo 2 caracteres).', 400);
+      }
+      nextName = trimmedName;
+    }
+
+    let nextUsername = row.username;
+    if (username !== undefined) {
+      const check = auth.validateUsername(username);
+      if (!check.valid) {
+        throw makeHttpError(check.reason, 400);
+      }
+      const conflict = await tx.get('SELECT id FROM students WHERE username = ? AND id <> ?', [
+        check.normalized,
+        cleanId,
+      ]);
+      if (conflict) {
+        const suggestion = await generateAvailableUsername(tx, check.normalized, cleanId);
+        throw makeHttpError(
+          `O usuário @${check.normalized} já está em uso. Sugestão: @${suggestion}`,
+          409,
+          { suggestion }
+        );
+      }
+      nextUsername = check.normalized;
+    }
+
+    let nextEmail = row.email;
+    if (email !== undefined && String(email).trim() !== '') {
+      const cleanEmail = auth.normalizeEmail(email);
+      if (!auth.isValidEmail(cleanEmail)) {
+        throw makeHttpError('Informe um endereço de e-mail válido.', 400);
+      }
+      const conflict = await tx.get('SELECT id FROM students WHERE email = ? AND id <> ?', [
+        cleanEmail,
+        cleanId,
+      ]);
+      if (conflict) {
+        throw makeHttpError('Este e-mail já está vinculado a outra conta.', 409);
+      }
+      nextEmail = cleanEmail;
+    }
+
+    let nextPasswordHash = row.password_hash;
+    if (newPassword !== undefined && String(newPassword).length > 0) {
+      if (row.password_hash && !auth.verifyPassword(currentPassword, row.password_hash)) {
+        throw makeHttpError('Senha atual incorreta.', 400);
+      }
+      nextPasswordHash = auth.hashPassword(newPassword);
+    }
+
+    const currentTeach = JSON.parse(row.teach_subjects || '[]');
+    const currentLearn = JSON.parse(row.learn_subjects || '[]');
+    const teach = teachSubjects ? sanitizeSubjects(teachSubjects) : currentTeach;
+    const learn = learnSubjects ? sanitizeSubjects(learnSubjects) : currentLearn;
+    if (teach.length === 0 && learn.length === 0) {
+      throw makeHttpError('Selecione ao menos uma matéria (Português ou Matemática).', 400);
+    }
+    const cleanGrade = grade ? String(grade).trim().slice(0, 40) : row.grade;
+
+    await tx.run(
+      `UPDATE students
+       SET name = ?, username = ?, email = ?, password_hash = ?, teach_subjects = ?, learn_subjects = ?, grade = ?
+       WHERE id = ?`,
+      [
+        nextName,
+        nextUsername,
+        nextEmail,
+        nextPasswordHash,
+        JSON.stringify(teach),
+        JSON.stringify(learn),
+        cleanGrade,
+        cleanId,
+      ]
+    );
+
+    return fetchStudentFromExec(tx, cleanId, { includePrivate: true });
+  });
 }
 
 async function listOpenDoubts(subjectFilter) {
   await ensureInitialized();
   let sql = `
-    SELECT d.*, s.name AS student_name, s.grade AS student_grade,
+    SELECT d.*, s.name AS student_name, s.username AS student_username, s.grade AS student_grade,
            s.rating_sum, s.rating_count
     FROM doubts d
     JOIN students s ON s.id = d.student_id
@@ -402,10 +924,13 @@ async function listOpenDoubts(subjectFilter) {
   return rows.map((r) => {
     const rCount = Number(r.rating_count || 0);
     const rSum = Number(r.rating_sum || 0);
+    const studentUsername = r.student_username || '';
     return {
       id: r.id,
       studentId: r.student_id,
       studentName: r.student_name,
+      studentUsername,
+      studentHandle: formatHandle(studentUsername),
       studentGrade: r.student_grade,
       studentRating: rCount > 0 ? Number((rSum / rCount).toFixed(1)) : null,
       subject: r.subject,
@@ -463,7 +988,7 @@ async function createDoubt({ studentId, subject, topic, title, description }) {
     );
 
     const created = await tx.get(
-      `SELECT d.*, s.name AS student_name, s.grade AS student_grade, s.rating_sum, s.rating_count
+      `SELECT d.*, s.name AS student_name, s.username AS student_username, s.grade AS student_grade, s.rating_sum, s.rating_count
        FROM doubts d JOIN students s ON s.id = d.student_id
        WHERE d.id = ?`,
       [doubtId]
@@ -471,12 +996,15 @@ async function createDoubt({ studentId, subject, topic, title, description }) {
 
     const rCount = Number(created.rating_count || 0);
     const rSum = Number(created.rating_sum || 0);
+    const studentUsername = created.student_username || '';
 
     return {
       doubt: {
         id: created.id,
         studentId: created.student_id,
         studentName: created.student_name,
+        studentUsername,
+        studentHandle: formatHandle(studentUsername),
         studentGrade: created.student_grade,
         studentRating: rCount > 0 ? Number((rSum / rCount).toFixed(1)) : null,
         subject: created.subject,
@@ -486,7 +1014,7 @@ async function createDoubt({ studentId, subject, topic, title, description }) {
         status: created.status,
         createdAt: created.created_at,
       },
-      student: await fetchStudentFromExec(tx, cleanStudentId),
+      student: await fetchStudentFromExec(tx, cleanStudentId, { includePrivate: true }),
     };
   });
 }
@@ -513,7 +1041,7 @@ async function cancelDoubt({ doubtId, studentId }) {
 
     return {
       doubtId: cleanDoubtId,
-      student: await fetchStudentFromExec(tx, cleanStudentId),
+      student: await fetchStudentFromExec(tx, cleanStudentId, { includePrivate: true }),
     };
   });
 }
@@ -523,8 +1051,8 @@ async function fetchRoomDetailsFromExec(exec, roomId) {
   const room = await exec.get(
     `SELECT r.*,
             d.topic AS doubt_topic, d.description AS doubt_description,
-            sa.name AS aprendiz_name, sa.grade AS aprendiz_grade,
-            st.name AS tutor_name, st.grade AS tutor_grade
+            sa.name AS aprendiz_name, sa.username AS aprendiz_username, sa.grade AS aprendiz_grade,
+            st.name AS tutor_name, st.username AS tutor_username, st.grade AS tutor_grade
      FROM study_rooms r
      JOIN doubts d ON d.id = r.doubt_id
      JOIN students sa ON sa.id = r.aprendiz_id
@@ -535,12 +1063,21 @@ async function fetchRoomDetailsFromExec(exec, roomId) {
 
   if (!room) return null;
 
+  cacheRoomParticipants(room.id, {
+    aprendizId: room.aprendiz_id,
+    tutorId: room.tutor_id,
+    status: room.status,
+    expiresAt: room.expires_at,
+  });
+
   const messages = await exec.all(
-    `SELECT id, room_id AS roomId, sender_id AS senderId, sender_name AS senderName,
-            sender_role AS senderRole, content, created_at AS createdAt
-     FROM room_messages
-     WHERE room_id = ?
-     ORDER BY created_at ASC, id ASC`,
+    `SELECT m.id, m.room_id AS roomId, m.sender_id AS senderId, m.sender_name AS senderName,
+            COALESCE(s.username, '') AS senderUsername,
+            m.sender_role AS senderRole, m.content, m.client_msg_id AS clientMsgId, m.created_at AS createdAt
+     FROM room_messages m
+     LEFT JOIN students s ON s.id = m.sender_id
+     WHERE m.room_id = ?
+     ORDER BY m.id ASC`,
     [cleanRoomId]
   );
 
@@ -568,11 +1105,15 @@ async function fetchRoomDetailsFromExec(exec, roomId) {
     aprendiz: {
       id: room.aprendiz_id,
       name: room.aprendiz_name,
+      username: room.aprendiz_username || '',
+      handle: formatHandle(room.aprendiz_username),
       grade: room.aprendiz_grade,
     },
     tutor: {
       id: room.tutor_id,
       name: room.tutor_name,
+      username: room.tutor_username || '',
+      handle: formatHandle(room.tutor_username),
       grade: room.tutor_grade,
     },
     messages: messages.map((m) => ({
@@ -580,8 +1121,11 @@ async function fetchRoomDetailsFromExec(exec, roomId) {
       roomId: m.roomId,
       senderId: m.senderId,
       senderName: m.senderName,
+      senderUsername: m.senderUsername || '',
+      senderHandle: formatHandle(m.senderUsername),
       senderRole: m.senderRole,
       content: m.content,
+      clientMsgId: m.clientMsgId || null,
       createdAt: Number(m.createdAt),
     })),
     ratings: ratings.map((rt) => ({
@@ -609,6 +1153,10 @@ async function acceptDoubtAndCreateRoom({ doubtId, tutorId }) {
       throw new Error('Você não pode aceitar a própria dúvida.');
     }
 
+    const aprendiz = await tx.get('SELECT id, name, username FROM students WHERE id = ?', [
+      doubt.student_id,
+    ]);
+
     const roomId = await generateUniqueCode(tx, 'SALA', 'study_rooms');
     const startedAt = Date.now();
     const expiresAt = startedAt + ROOM_DURATION_SECONDS * 1000;
@@ -624,12 +1172,15 @@ async function acceptDoubtAndCreateRoom({ doubtId, tutorId }) {
       doubt.id,
     ]);
 
+    const aprendizTag = aprendiz?.username ? `@${aprendiz.username}` : doubt.student_id;
+    const tutorTag = tutor?.username ? `@${tutor.username}` : cleanTutorId;
+
     await tx.run(
       `INSERT INTO room_messages (room_id, sender_id, sender_name, sender_role, content, created_at)
        VALUES (?, 'SYSTEM', 'AprendeJunto', 'SYSTEM', ?, ?)`,
       [
         roomId,
-        `Sala ${roomId} iniciada (15 min)! Aprendiz ${doubt.student_id} conectado com Tutor ${cleanTutorId}. Foco na dúvida: "${doubt.title}".`,
+        `Sala ${roomId} iniciada (15 min)! Aprendiz ${aprendizTag} conectado com Tutor ${tutorTag}. Foco na dúvida: "${doubt.title}".`,
         startedAt,
       ]
     );
@@ -643,13 +1194,92 @@ async function getRoomDetails(roomId) {
   return fetchRoomDetailsFromExec(adapter, roomId);
 }
 
+async function getRoomMembership(roomId, studentId) {
+  await ensureInitialized();
+  const cleanRoomId = String(roomId || '').trim().toUpperCase();
+  const cleanStudentId = String(studentId || '').trim().toUpperCase();
+  let meta = roomParticipantsCache.get(cleanRoomId);
+
+  if (!meta) {
+    const row = await adapter.get(
+      'SELECT id, aprendiz_id, tutor_id, status, expires_at FROM study_rooms WHERE id = ?',
+      [cleanRoomId]
+    );
+    if (!row) return null;
+    meta = {
+      aprendizId: row.aprendiz_id,
+      tutorId: row.tutor_id,
+      status: row.status,
+      expiresAt: Number(row.expires_at),
+    };
+    cacheRoomParticipants(cleanRoomId, meta);
+  }
+
+  if (meta.aprendizId !== cleanStudentId && meta.tutorId !== cleanStudentId) {
+    throw makeHttpError('Seu usuário não faz parte desta sala.', 403);
+  }
+
+  return { roomId: cleanRoomId, ...meta };
+}
+
+async function listRoomMessagesAfter({ roomId, studentId, afterId = 0 }) {
+  const membership = await getRoomMembership(roomId, studentId);
+  if (!membership) return null;
+  const cleanAfter = Math.max(0, Number(afterId) || 0);
+
+  const [roomRow, rows] = await Promise.all([
+    adapter.get('SELECT status, ended_at, expires_at FROM study_rooms WHERE id = ?', [
+      membership.roomId,
+    ]),
+    adapter.all(
+      `SELECT m.id, m.room_id AS roomId, m.sender_id AS senderId, m.sender_name AS senderName,
+              COALESCE(s.username, '') AS senderUsername,
+              m.sender_role AS senderRole, m.content, m.client_msg_id AS clientMsgId, m.created_at AS createdAt
+       FROM room_messages m
+       LEFT JOIN students s ON s.id = m.sender_id
+       WHERE m.room_id = ? AND m.id > ?
+       ORDER BY m.id ASC
+       LIMIT 200`,
+      [membership.roomId, cleanAfter]
+    ),
+  ]);
+
+  if (roomRow) {
+    cacheRoomParticipants(membership.roomId, {
+      aprendizId: membership.aprendizId,
+      tutorId: membership.tutorId,
+      status: roomRow.status,
+      expiresAt: Number(roomRow.expires_at),
+    });
+  }
+
+  return {
+    roomId: membership.roomId,
+    status: roomRow?.status || membership.status,
+    endedAt: roomRow?.ended_at ? Number(roomRow.ended_at) : null,
+    expiresAt: roomRow ? Number(roomRow.expires_at) : membership.expiresAt,
+    messages: rows.map((m) => ({
+      id: Number(m.id),
+      roomId: m.roomId,
+      senderId: m.senderId,
+      senderName: m.senderName,
+      senderUsername: m.senderUsername || '',
+      senderHandle: formatHandle(m.senderUsername),
+      senderRole: m.senderRole,
+      content: m.content,
+      clientMsgId: m.clientMsgId || null,
+      createdAt: Number(m.createdAt),
+    })),
+  };
+}
+
 async function listStudentRooms(studentId) {
   await ensureInitialized();
   const cleanId = String(studentId || '').trim().toUpperCase();
   const rows = await adapter.all(
     `SELECT r.id, r.subject, r.title, r.status, r.started_at, r.expires_at, r.ended_at,
-            r.aprendiz_id, sa.name AS aprendiz_name,
-            r.tutor_id, st.name AS tutor_name,
+            r.aprendiz_id, sa.name AS aprendiz_name, sa.username AS aprendiz_username,
+            r.tutor_id, st.name AS tutor_name, st.username AS tutor_username,
             EXISTS(SELECT 1 FROM ratings rt WHERE rt.room_id = r.id AND rt.from_student_id = ?) AS already_rated
      FROM study_rooms r
      JOIN students sa ON sa.id = r.aprendiz_id
@@ -669,55 +1299,125 @@ async function listStudentRooms(studentId) {
     expiresAt: Number(r.expires_at),
     endedAt: r.ended_at ? Number(r.ended_at) : null,
     myRole: r.aprendiz_id === cleanId ? 'APRENDIZ' : 'TUTOR',
-    aprendiz: { id: r.aprendiz_id, name: r.aprendiz_name },
-    tutor: { id: r.tutor_id, name: r.tutor_name },
+    aprendiz: {
+      id: r.aprendiz_id,
+      name: r.aprendiz_name,
+      username: r.aprendiz_username || '',
+      handle: formatHandle(r.aprendiz_username),
+    },
+    tutor: {
+      id: r.tutor_id,
+      name: r.tutor_name,
+      username: r.tutor_username || '',
+      handle: formatHandle(r.tutor_username),
+    },
     alreadyRated: Boolean(Number(r.already_rated)),
   }));
 }
 
-async function addRoomMessage({ roomId, senderId, content }) {
+async function addRoomMessage({ roomId, senderId, content, clientMsgId = null }) {
   await ensureInitialized();
   const cleanRoomId = String(roomId || '').trim().toUpperCase();
   const cleanSenderId = String(senderId || '').trim().toUpperCase();
   const cleanContent = String(content || '').trim().slice(0, 1000);
+  const cleanClientMsgId = clientMsgId ? String(clientMsgId).trim().slice(0, 80) : null;
 
   if (!cleanContent) {
-    throw new Error('Mensagem vazia.');
+    throw makeHttpError('Mensagem vazia.', 400);
   }
 
-  return adapter.transaction(async (tx) => {
-    const room = await tx.get('SELECT * FROM study_rooms WHERE id = ?', [cleanRoomId]);
-    if (!room) throw new Error('Sala não encontrada.');
-    if (room.status !== 'ACTIVE') throw new Error('Esta sala de estudo já foi encerrada.');
+  let roomMeta = roomParticipantsCache.get(cleanRoomId);
+  if (!roomMeta) {
+    const row = await adapter.get(
+      'SELECT id, aprendiz_id, tutor_id, status, expires_at FROM study_rooms WHERE id = ?',
+      [cleanRoomId]
+    );
+    if (!row) throw makeHttpError('Sala não encontrada.', 404);
+    roomMeta = {
+      aprendizId: row.aprendiz_id,
+      tutorId: row.tutor_id,
+      status: row.status,
+      expiresAt: Number(row.expires_at),
+    };
+    cacheRoomParticipants(cleanRoomId, roomMeta);
+  }
 
-    if (Date.now() > Number(room.expires_at)) {
-      throw new Error('O tempo de 15 minutos desta sala expirou.');
-    }
+  if (roomMeta.status !== 'ACTIVE') {
+    throw makeHttpError('Esta sala de estudo já foi encerrada.', 400);
+  }
+  if (Date.now() > Number(roomMeta.expiresAt)) {
+    throw makeHttpError('O tempo de 15 minutos desta sala expirou.', 400);
+  }
 
-    let senderRole = null;
-    if (room.aprendiz_id === cleanSenderId) senderRole = 'APRENDIZ';
-    else if (room.tutor_id === cleanSenderId) senderRole = 'TUTOR';
-    else throw new Error('Acesso negado: seu ID de aluno não pertence a esta sala.');
+  let senderRole = null;
+  if (roomMeta.aprendizId === cleanSenderId) senderRole = 'APRENDIZ';
+  else if (roomMeta.tutorId === cleanSenderId) senderRole = 'TUTOR';
+  else throw makeHttpError('Acesso negado: seu usuário não pertence a esta sala.', 403);
 
-    const sender = await tx.get('SELECT name FROM students WHERE id = ?', [cleanSenderId]);
-    const createdAt = Date.now();
+  const sender = await getStudentSummaryFast(cleanSenderId);
+  if (!sender) {
+    throw makeHttpError('Remetente não encontrado.', 404);
+  }
 
-    const info = await tx.run(
-      `INSERT INTO room_messages (room_id, sender_id, sender_name, sender_role, content, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [cleanRoomId, cleanSenderId, sender.name, senderRole, cleanContent, createdAt]
+  const createdAt = Date.now();
+
+  try {
+    const info = await adapter.run(
+      `INSERT INTO room_messages (room_id, sender_id, sender_name, sender_role, content, client_msg_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [cleanRoomId, cleanSenderId, sender.name, senderRole, cleanContent, cleanClientMsgId, createdAt]
     );
 
     return {
-      id: Number(info.lastInsertRowid),
-      roomId: cleanRoomId,
-      senderId: cleanSenderId,
-      senderName: sender.name,
-      senderRole,
-      content: cleanContent,
-      createdAt,
+      message: {
+        id: Number(info.lastInsertRowid),
+        roomId: cleanRoomId,
+        senderId: cleanSenderId,
+        senderName: sender.name,
+        senderUsername: sender.username || '',
+        senderHandle: formatHandle(sender.username),
+        senderRole,
+        content: cleanContent,
+        clientMsgId: cleanClientMsgId,
+        createdAt,
+      },
+      aprendizId: roomMeta.aprendizId,
+      tutorId: roomMeta.tutorId,
+      deduplicated: false,
     };
-  });
+  } catch (err) {
+    if (cleanClientMsgId && /UNIQUE/i.test(String(err.message || ''))) {
+      const existing = await adapter.get(
+        `SELECT m.id, m.room_id AS roomId, m.sender_id AS senderId, m.sender_name AS senderName,
+                COALESCE(s.username, '') AS senderUsername,
+                m.sender_role AS senderRole, m.content, m.client_msg_id AS clientMsgId, m.created_at AS createdAt
+         FROM room_messages m
+         LEFT JOIN students s ON s.id = m.sender_id
+         WHERE m.room_id = ? AND m.client_msg_id = ?`,
+        [cleanRoomId, cleanClientMsgId]
+      );
+      if (existing) {
+        return {
+          message: {
+            id: Number(existing.id),
+            roomId: existing.roomId,
+            senderId: existing.senderId,
+            senderName: existing.senderName,
+            senderUsername: existing.senderUsername || '',
+            senderHandle: formatHandle(existing.senderUsername),
+            senderRole: existing.senderRole,
+            content: existing.content,
+            clientMsgId: existing.clientMsgId || null,
+            createdAt: Number(existing.createdAt),
+          },
+          aprendizId: roomMeta.aprendizId,
+          tutorId: roomMeta.tutorId,
+          deduplicated: true,
+        };
+      }
+    }
+    throw err;
+  }
 }
 
 async function completeRoom({ roomId, endedByStudentId, reason = 'COMPLETED_BY_USER' }) {
@@ -777,6 +1477,13 @@ async function completeRoom({ roomId, endedByStudentId, reason = 'COMPLETED_BY_U
        VALUES (?, 'SYSTEM', 'AprendeJunto', 'SYSTEM', ?, ?)`,
       [cleanRoomId, endLabel, endedAt]
     );
+
+    cacheRoomParticipants(cleanRoomId, {
+      aprendizId: room.aprendiz_id,
+      tutorId: room.tutor_id,
+      status: 'COMPLETED',
+      expiresAt: room.expires_at,
+    });
 
     return fetchRoomDetailsFromExec(tx, cleanRoomId);
   });
@@ -869,12 +1576,6 @@ async function listTransactions(studentId) {
 /* ==========================================================================
    Rede de Estudos (Pesquisa de Alunos/Tutores & Conexões Salvas)
    ========================================================================== */
-function makeForbiddenError(message) {
-  const err = new Error(message);
-  err.statusCode = 403;
-  return err;
-}
-
 async function searchDirectoryStudents({
   viewerId = '',
   queryText = '',
@@ -884,7 +1585,8 @@ async function searchDirectoryStudents({
 } = {}) {
   await ensureInitialized();
   const cleanViewer = String(viewerId || '').trim().toUpperCase();
-  const cleanQuery = String(queryText || '').trim().toLowerCase();
+  const rawQuery = String(queryText || '').trim().toLowerCase();
+  const cleanQuery = rawQuery.replace(/^@+/, '');
   const cleanSubject = String(subject || '').trim().toUpperCase();
   const cleanRole = String(roleFilter || '').trim().toUpperCase();
 
@@ -926,8 +1628,9 @@ async function searchDirectoryStudents({
 
   if (cleanQuery) {
     const pattern = `%${cleanQuery}%`;
-    sql += ' AND (LOWER(s.name) LIKE ? OR LOWER(s.id) LIKE ? OR LOWER(s.grade) LIKE ?)';
-    params.push(pattern, pattern, pattern);
+    sql +=
+      ' AND (LOWER(s.name) LIKE ? OR LOWER(COALESCE(s.username, \'\')) LIKE ? OR LOWER(s.id) LIKE ? OR LOWER(s.grade) LIKE ?)';
+    params.push(pattern, pattern, pattern, pattern);
   }
 
   sql += ' ORDER BY s.sessions_taught DESC, s.rating_sum DESC, s.created_at DESC LIMIT 80';
@@ -986,7 +1689,7 @@ async function saveStudentConnection({ followerId, targetId }) {
 
   return adapter.transaction(async (tx) => {
     const follower = await fetchStudentFromExec(tx, cleanFollower);
-    if (!follower) throw new Error('Seu ID de aluno não foi encontrado.');
+    if (!follower) throw new Error('Seu perfil de aluno não foi encontrado.');
 
     const target = await fetchStudentFromExec(tx, cleanTarget);
     if (!target) throw new Error('Colega ou tutor não encontrado.');
@@ -1040,8 +1743,32 @@ async function listSavedConnections(followerId) {
 }
 
 /* ==========================================================================
-   Chat Direto de Estudos (Conversas 1-para-1 e Histórico de Pessoas)
+   Chat Direto de Estudos (Conversas 1-para-1, Leitura e Delta Sync Rápido)
    ========================================================================== */
+async function getDirectThreadMembership(threadId, studentId) {
+  await ensureInitialized();
+  const cleanThreadId = String(threadId || '').trim().toUpperCase();
+  const cleanStudentId = String(studentId || '').trim().toUpperCase();
+  let meta = threadParticipantsCache.get(cleanThreadId);
+
+  if (!meta) {
+    const row = await adapter.get(
+      'SELECT id, student_a_id, student_b_id FROM direct_threads WHERE id = ?',
+      [cleanThreadId]
+    );
+    if (!row) return null;
+    meta = { studentA: row.student_a_id, studentB: row.student_b_id };
+    cacheThreadParticipants(cleanThreadId, meta.studentA, meta.studentB);
+  }
+
+  if (meta.studentA !== cleanStudentId && meta.studentB !== cleanStudentId) {
+    throw makeHttpError('Acesso restrito: você não faz parte desta conversa direta.', 403);
+  }
+
+  const peerId = meta.studentA === cleanStudentId ? meta.studentB : meta.studentA;
+  return { threadId: cleanThreadId, studentA: meta.studentA, studentB: meta.studentB, peerId };
+}
+
 async function fetchDirectThreadDetailsFromExec(exec, threadId, viewerId, markRead = false) {
   const cleanThreadId = String(threadId || '').trim().toUpperCase();
   const cleanViewer = String(viewerId || '').trim().toUpperCase();
@@ -1049,17 +1776,24 @@ async function fetchDirectThreadDetailsFromExec(exec, threadId, viewerId, markRe
   const thread = await exec.get('SELECT * FROM direct_threads WHERE id = ?', [cleanThreadId]);
   if (!thread) return null;
 
+  cacheThreadParticipants(thread.id, thread.student_a_id, thread.student_b_id);
+
   if (thread.student_a_id !== cleanViewer && thread.student_b_id !== cleanViewer) {
-    throw makeForbiddenError('Acesso restrito: você não faz parte desta conversa direta.');
+    throw makeHttpError('Acesso restrito: você não faz parte desta conversa direta.', 403);
   }
 
+  let markedReadAt = null;
   if (markRead) {
-    await exec.run(
+    const now = Date.now();
+    const res = await exec.run(
       `UPDATE direct_messages
        SET read_at = ?
        WHERE thread_id = ? AND sender_id <> ? AND read_at IS NULL`,
-      [Date.now(), cleanThreadId, cleanViewer]
+      [now, cleanThreadId, cleanViewer]
     );
+    if (res.rowsAffected > 0) {
+      markedReadAt = now;
+    }
   }
 
   const peerId = thread.student_a_id === cleanViewer ? thread.student_b_id : thread.student_a_id;
@@ -1078,11 +1812,13 @@ async function fetchDirectThreadDetailsFromExec(exec, threadId, viewerId, markRe
   const peerBase = formatStudent(peerRow);
 
   const messages = await exec.all(
-    `SELECT id, thread_id AS threadId, sender_id AS senderId, sender_name AS senderName,
-            content, read_at AS readAt, created_at AS createdAt
-     FROM direct_messages
-     WHERE thread_id = ?
-     ORDER BY created_at ASC, id ASC
+    `SELECT dm.id, dm.thread_id AS threadId, dm.sender_id AS senderId, dm.sender_name AS senderName,
+            COALESCE(s.username, '') AS senderUsername,
+            dm.content, dm.client_msg_id AS clientMsgId, dm.read_at AS readAt, dm.created_at AS createdAt
+     FROM direct_messages dm
+     LEFT JOIN students s ON s.id = dm.sender_id
+     WHERE dm.thread_id = ?
+     ORDER BY dm.id ASC
      LIMIT 200`,
     [cleanThreadId]
   );
@@ -1093,7 +1829,8 @@ async function fetchDirectThreadDetailsFromExec(exec, threadId, viewerId, markRe
     lastMessageAt: Number(thread.last_message_at),
     lastMessageText: thread.last_message_text || '',
     lastSenderId: thread.last_sender_id || null,
-    me: me ? { id: me.id, name: me.name, grade: me.grade } : null,
+    markedReadAt,
+    me: me ? { id: me.id, name: me.name, username: me.username, handle: me.handle, grade: me.grade } : null,
     peer: peerBase
       ? {
           ...peerBase,
@@ -1105,7 +1842,10 @@ async function fetchDirectThreadDetailsFromExec(exec, threadId, viewerId, markRe
       threadId: m.threadId,
       senderId: m.senderId,
       senderName: m.senderName,
+      senderUsername: m.senderUsername || '',
+      senderHandle: formatHandle(m.senderUsername),
       content: m.content,
+      clientMsgId: m.clientMsgId || null,
       readAt: m.readAt ? Number(m.readAt) : null,
       createdAt: Number(m.createdAt),
     })),
@@ -1146,6 +1886,7 @@ async function getOrCreateDirectThread({ studentId, targetId }) {
          VALUES (?, ?, ?, '', NULL, ?, ?)`,
         [threadId, studentA, studentB, now, now]
       );
+      cacheThreadParticipants(threadId, studentA, studentB);
       existing = { id: threadId };
     }
 
@@ -1158,6 +1899,82 @@ async function getDirectThreadDetails({ threadId, studentId, markRead = true }) 
   return adapter.transaction((tx) =>
     fetchDirectThreadDetailsFromExec(tx, threadId, studentId, markRead)
   );
+}
+
+async function markDirectThreadRead({ threadId, studentId }) {
+  const membership = await getDirectThreadMembership(threadId, studentId);
+  if (!membership) return null;
+  const cleanReader = String(studentId || '').trim().toUpperCase();
+  const readAt = Date.now();
+
+  const res = await adapter.run(
+    `UPDATE direct_messages
+     SET read_at = ?
+     WHERE thread_id = ? AND sender_id <> ? AND read_at IS NULL`,
+    [readAt, membership.threadId, cleanReader]
+  );
+
+  return {
+    threadId: membership.threadId,
+    readerId: cleanReader,
+    peerId: membership.peerId,
+    readAt,
+    updatedCount: Number(res.rowsAffected || 0),
+  };
+}
+
+async function listDirectMessagesAfter({ threadId, studentId, afterId = 0, markRead = true }) {
+  const membership = await getDirectThreadMembership(threadId, studentId);
+  if (!membership) return null;
+  const cleanViewer = String(studentId || '').trim().toUpperCase();
+  const cleanAfter = Math.max(0, Number(afterId) || 0);
+
+  let markedReadAt = null;
+  if (markRead) {
+    const readRes = await markDirectThreadRead({ threadId: membership.threadId, studentId: cleanViewer });
+    if (readRes && readRes.updatedCount > 0) {
+      markedReadAt = readRes.readAt;
+    }
+  }
+
+  const [rows, peerReadRow] = await Promise.all([
+    adapter.all(
+      `SELECT dm.id, dm.thread_id AS threadId, dm.sender_id AS senderId, dm.sender_name AS senderName,
+              COALESCE(s.username, '') AS senderUsername,
+              dm.content, dm.client_msg_id AS clientMsgId, dm.read_at AS readAt, dm.created_at AS createdAt
+       FROM direct_messages dm
+       LEFT JOIN students s ON s.id = dm.sender_id
+       WHERE dm.thread_id = ? AND dm.id > ?
+       ORDER BY dm.id ASC
+       LIMIT 200`,
+      [membership.threadId, cleanAfter]
+    ),
+    adapter.get(
+      `SELECT MAX(id) AS maxReadId
+       FROM direct_messages
+       WHERE thread_id = ? AND sender_id = ? AND read_at IS NOT NULL`,
+      [membership.threadId, cleanViewer]
+    ),
+  ]);
+
+  return {
+    threadId: membership.threadId,
+    peerId: membership.peerId,
+    markedReadAt,
+    peerReadUpToId: Number(peerReadRow?.maxReadId || 0),
+    messages: rows.map((m) => ({
+      id: Number(m.id),
+      threadId: m.threadId,
+      senderId: m.senderId,
+      senderName: m.senderName,
+      senderUsername: m.senderUsername || '',
+      senderHandle: formatHandle(m.senderUsername),
+      content: m.content,
+      clientMsgId: m.clientMsgId || null,
+      readAt: m.readAt ? Number(m.readAt) : null,
+      createdAt: Number(m.createdAt),
+    })),
+  };
 }
 
 async function listStudentDirectThreads(studentId) {
@@ -1211,64 +2028,98 @@ async function listStudentDirectThreads(studentId) {
   return { threads, unreadTotal };
 }
 
-async function addDirectMessage({ threadId, senderId, content }) {
+async function addDirectMessage({ threadId, senderId, content, clientMsgId = null }) {
   await ensureInitialized();
   const cleanThreadId = String(threadId || '').trim().toUpperCase();
   const cleanSenderId = String(senderId || '').trim().toUpperCase();
   const cleanContent = String(content || '').trim().slice(0, 1000);
+  const cleanClientMsgId = clientMsgId ? String(clientMsgId).trim().slice(0, 80) : null;
 
   if (!cleanContent) {
-    throw new Error('Escreva uma mensagem antes de enviar.');
+    throw makeHttpError('Escreva uma mensagem antes de enviar.', 400);
   }
 
-  return adapter.transaction(async (tx) => {
-    const thread = await tx.get('SELECT * FROM direct_threads WHERE id = ?', [cleanThreadId]);
-    if (!thread) {
-      throw new Error('Conversa direta não encontrada.');
-    }
-    if (thread.student_a_id !== cleanSenderId && thread.student_b_id !== cleanSenderId) {
-      throw makeForbiddenError('Acesso negado: você não participa desta conversa.');
-    }
+  const membership = await getDirectThreadMembership(cleanThreadId, cleanSenderId);
+  if (!membership) {
+    throw makeHttpError('Conversa direta não encontrada.', 404);
+  }
 
-    const sender = await tx.get('SELECT id, name FROM students WHERE id = ?', [cleanSenderId]);
-    if (!sender) {
-      throw new Error('Remetente não encontrado.');
-    }
+  const sender = await getStudentSummaryFast(cleanSenderId);
+  if (!sender) {
+    throw makeHttpError('Remetente não encontrado.', 404);
+  }
 
-    const createdAt = Date.now();
-    const preview = cleanContent.slice(0, 140);
+  const createdAt = Date.now();
+  const preview = cleanContent.slice(0, 140);
 
-    const info = await tx.run(
-      `INSERT INTO direct_messages (thread_id, sender_id, sender_name, content, read_at, created_at)
-       VALUES (?, ?, ?, ?, NULL, ?)`,
-      [cleanThreadId, cleanSenderId, sender.name, cleanContent, createdAt]
-    );
-
-    await tx.run(
-      `UPDATE direct_threads
-       SET last_message_text = ?, last_sender_id = ?, last_message_at = ?
-       WHERE id = ?`,
-      [preview, cleanSenderId, createdAt, cleanThreadId]
-    );
-
-    const recipientId =
-      thread.student_a_id === cleanSenderId ? thread.student_b_id : thread.student_a_id;
+  try {
+    // 1 único round-trip atômico no Turso (client.batch) e transação imediata no SQLite local
+    const [insertRes] = await adapter.batchWrite([
+      {
+        sql: `INSERT INTO direct_messages (thread_id, sender_id, sender_name, content, client_msg_id, read_at, created_at)
+              VALUES (?, ?, ?, ?, ?, NULL, ?)`,
+        args: [cleanThreadId, cleanSenderId, sender.name, cleanContent, cleanClientMsgId, createdAt],
+      },
+      {
+        sql: `UPDATE direct_threads
+              SET last_message_text = ?, last_sender_id = ?, last_message_at = ?
+              WHERE id = ?`,
+        args: [preview, cleanSenderId, createdAt, cleanThreadId],
+      },
+    ]);
 
     return {
       message: {
-        id: Number(info.lastInsertRowid),
+        id: Number(insertRes.lastInsertRowid),
         threadId: cleanThreadId,
         senderId: cleanSenderId,
         senderName: sender.name,
+        senderUsername: sender.username || '',
+        senderHandle: formatHandle(sender.username),
         content: cleanContent,
+        clientMsgId: cleanClientMsgId,
         readAt: null,
         createdAt,
       },
-      recipientId,
+      recipientId: membership.peerId,
       senderId: cleanSenderId,
       threadId: cleanThreadId,
+      deduplicated: false,
     };
-  });
+  } catch (err) {
+    if (cleanClientMsgId && /UNIQUE/i.test(String(err.message || ''))) {
+      const existing = await adapter.get(
+        `SELECT dm.id, dm.thread_id AS threadId, dm.sender_id AS senderId, dm.sender_name AS senderName,
+                COALESCE(s.username, '') AS senderUsername,
+                dm.content, dm.client_msg_id AS clientMsgId, dm.read_at AS readAt, dm.created_at AS createdAt
+         FROM direct_messages dm
+         LEFT JOIN students s ON s.id = dm.sender_id
+         WHERE dm.thread_id = ? AND dm.client_msg_id = ?`,
+        [cleanThreadId, cleanClientMsgId]
+      );
+      if (existing) {
+        return {
+          message: {
+            id: Number(existing.id),
+            threadId: existing.threadId,
+            senderId: existing.senderId,
+            senderName: existing.senderName,
+            senderUsername: existing.senderUsername || '',
+            senderHandle: formatHandle(existing.senderUsername),
+            content: existing.content,
+            clientMsgId: existing.clientMsgId || null,
+            readAt: existing.readAt ? Number(existing.readAt) : null,
+            createdAt: Number(existing.createdAt),
+          },
+          recipientId: membership.peerId,
+          senderId: cleanSenderId,
+          threadId: cleanThreadId,
+          deduplicated: true,
+        };
+      }
+    }
+    throw err;
+  }
 }
 
 async function getPlatformStats() {
@@ -1345,7 +2196,13 @@ module.exports = {
   VALID_SUBJECTS,
   ROOM_DURATION_SECONDS,
   ensureInitialized,
+  issueSessionToken,
+  verifyAuthToken,
+  checkUsernameAvailability,
   createStudent,
+  registerStudent,
+  authenticateStudent,
+  claimLegacyAccount,
   getStudentById,
   updateStudentProfile,
   listOpenDoubts,
@@ -1353,6 +2210,8 @@ module.exports = {
   cancelDoubt,
   acceptDoubtAndCreateRoom,
   getRoomDetails,
+  getRoomMembership,
+  listRoomMessagesAfter,
   listStudentRooms,
   addRoomMessage,
   completeRoom,
@@ -1363,9 +2222,14 @@ module.exports = {
   saveStudentConnection,
   removeStudentConnection,
   listSavedConnections,
+  getDirectThreadMembership,
   getOrCreateDirectThread,
   getDirectThreadDetails,
+  markDirectThreadRead,
+  listDirectMessagesAfter,
   listStudentDirectThreads,
   addDirectMessage,
   getPlatformStats,
+  // Helper interno apenas para testes automatizados de migração de contas legadas
+  _rawAdapter: adapter,
 };
